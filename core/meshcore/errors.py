@@ -9,7 +9,8 @@ class MeshError(Exception):
     """Ошибка, которую CLI превращает в JSON-ответ с ненулевым кодом возврата.
 
     Коды: invalid_input, invalid_config, secret_in_config, network_exists, network_not_found,
-    host_exists, host_not_found, state_error.
+    host_exists, host_not_found, state_error, backend_unavailable, backend_error,
+    deployment_in_progress, deployment_not_found.
     """
 
     def __init__(

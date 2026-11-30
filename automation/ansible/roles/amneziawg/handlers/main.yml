@@ -1,0 +1,6 @@
+---
+- name: Перезапустить AmneziaWG
+  ansible.builtin.systemd:
+    name: "{{ meshcore_awg_unit }}"
+    state: restarted
+    daemon_reload: true

@@ -1,0 +1,37 @@
+---
+- name: Проверить, что хост поддерживается (Debian 12+, Ubuntu 22.04+, x86_64/aarch64, systemd)
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution in ['Debian', 'Ubuntu']
+      - >-
+        (ansible_distribution == 'Debian' and ansible_distribution_major_version | int >= 12) or
+        (ansible_distribution == 'Ubuntu' and ansible_distribution_version is version('22.04', '>='))
+      - ansible_architecture in ['x86_64', 'aarch64']
+      - ansible_service_mgr == 'systemd'
+    fail_msg: >-
+      Поддерживаются Debian 12+ и Ubuntu 22.04+ (x86_64 или aarch64) с systemd.
+      Найдено: {{ ansible_distribution }} {{ ansible_distribution_version }} {{ ansible_architecture }}.
+    quiet: true
+
+- name: Определить архитектуру в терминах релизов
+  ansible.builtin.set_fact:
+    meshcore_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+
+- name: Установить системные зависимости
+  ansible.builtin.apt:
+    name: [ca-certificates, iproute2, iputils-ping, nftables, unzip]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Создать каталоги Core
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ meshcore_cache_dir }}", mode: "0755"}
+    - {path: "{{ meshcore_awg_dir }}", mode: "0700"}
+    - {path: "{{ meshcore_nebula_dir }}", mode: "0700"}

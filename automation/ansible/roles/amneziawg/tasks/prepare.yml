@@ -1,0 +1,81 @@
+---
+- name: Проверить, что для архитектуры хоста задан артефакт amneziawg-tools
+  ansible.builtin.assert:
+    that:
+      - amneziawg_tools_artifacts[meshcore_arch].url | default('') | length > 0
+      - amneziawg_tools_artifacts[meshcore_arch].sha256 | default('') | length == 64
+    fail_msg: >-
+      Для {{ meshcore_arch }} нет готового релиза amneziawg-tools. Задайте amneziawg_tools_artifacts.{{ meshcore_arch }}
+      (url и sha256 zip-архива с awg и awg-quick) в ansible-vars.yml или используйте transport: direct
+      (подробности в automation/README.md).
+    quiet: true
+
+- name: Скачать amneziawg-tools (с проверкой sha256)
+  ansible.builtin.get_url:
+    url: "{{ amneziawg_tools_artifacts[meshcore_arch].url }}"
+    dest: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}.zip"
+    checksum: "sha256:{{ amneziawg_tools_artifacts[meshcore_arch].sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Подготовить каталог распаковки amneziawg-tools
+  ansible.builtin.file:
+    path: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Распаковать amneziawg-tools
+  ansible.builtin.unarchive:
+    src: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}.zip"
+    dest: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}"
+    remote_src: true
+    creates: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}/{{ amneziawg_tools_subdir }}/awg"
+
+- name: Установить awg и awg-quick
+  ansible.builtin.copy:
+    src: "{{ meshcore_cache_dir }}/amneziawg-tools-{{ amneziawg_tools_version }}-{{ meshcore_arch }}/{{ amneziawg_tools_subdir }}/{{ item }}"
+    dest: "{{ meshcore_bin_dir }}/{{ item }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [awg, awg-quick]
+  register: meshcore_awg_tools_install
+
+# Собран на контроллере под архитектуру этого хоста (см. build.yml); copy сравнивает контрольную сумму,
+# поэтому повторный запуск ничего не меняет.
+- name: Установить amneziawg-go
+  ansible.builtin.copy:
+    src: "{{ amneziawg_go_binary }}"
+    dest: "{{ meshcore_bin_dir }}/amneziawg-go"
+    owner: root
+    group: root
+    mode: "0755"
+  when: not ansible_check_mode
+  register: meshcore_awg_go_install
+
+- name: Запомнить, обновились ли бинарники AmneziaWG
+  ansible.builtin.set_fact:
+    meshcore_awg_bin_changed: "{{ meshcore_awg_tools_install.changed or meshcore_awg_go_install.changed | default(false) }}"
+
+# Приватный ключ создаётся на самом хосте и никогда с него не уходит; на контроллер попадает только публичный.
+- name: Создать приватный ключ AmneziaWG на хосте
+  ansible.builtin.shell: "umask 077 && {{ meshcore_bin_dir }}/awg genkey > {{ meshcore_awg_dir }}/private.key"
+  args:
+    creates: "{{ meshcore_awg_dir }}/private.key"
+  when: not ansible_check_mode
+
+- name: Получить публичный ключ AmneziaWG
+  ansible.builtin.shell: "{{ meshcore_bin_dir }}/awg pubkey < {{ meshcore_awg_dir }}/private.key"
+  register: meshcore_awg_pub
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Запомнить публичный ключ AmneziaWG
+  ansible.builtin.set_fact:
+    awg_public_key: "{{ meshcore_awg_pub.stdout | trim }}"
+  when: not ansible_check_mode

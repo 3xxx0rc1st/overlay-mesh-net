@@ -1,0 +1,76 @@
+---
+- name: Создать каталог правил firewall
+  ansible.builtin.file:
+    path: /etc/meshcore
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Правила nftables для underlay AmneziaWG
+  when: meshcore_transport == 'amneziawg'
+  block:
+    - name: Установить правила (проверяются через nft -c до записи)
+      ansible.builtin.template:
+        src: meshcore.nft.j2
+        dest: /etc/meshcore/firewall.nft
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/nft -c -f %s
+      notify: Перезапустить firewall Core
+
+    - name: Установить unit для загрузки правил при старте
+      ansible.builtin.template:
+        src: meshcore-firewall.service.j2
+        dest: "/etc/systemd/system/{{ meshcore_firewall_unit }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Перезапустить firewall Core
+
+    - name: Применить изменения до запуска служб
+      ansible.builtin.meta: flush_handlers
+
+    - name: Включить и запустить firewall Core
+      ansible.builtin.systemd:
+        name: "{{ meshcore_firewall_unit }}"
+        enabled: true
+        state: started
+
+- name: Убрать правила Core, если underlay не используется
+  when: meshcore_transport != 'amneziawg'
+  block:
+    - name: Остановить и отключить firewall Core
+      ansible.builtin.systemd:
+        name: "{{ meshcore_firewall_unit }}"
+        enabled: false
+        state: stopped
+      failed_when: false
+    - name: Удалить файлы firewall Core
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/meshcore/firewall.nft
+        - "/etc/systemd/system/{{ meshcore_firewall_unit }}"
+
+# Если на хосте включён ufw, он отбросит входящий UDP: открываем нужный порт.
+# Другие межсетевые экраны (свои правила nftables, iptables, облачные security groups) настраиваются вручную.
+- name: Узнать состояние ufw
+  ansible.builtin.command: ufw status
+  register: meshcore_ufw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Открыть UDP-порт в ufw
+  ansible.builtin.command: "ufw allow {{ meshcore_public_port }}/udp comment meshcore"
+  changed_when: true
+  when:
+    - mesh_is_hub | bool
+    - meshcore_ufw.rc == 0
+    - "'Status: active' in meshcore_ufw.stdout"
+    - (meshcore_public_port ~ '/udp') not in meshcore_ufw.stdout
+  vars:
+    meshcore_public_port: "{{ meshcore_awg_port if meshcore_transport == 'amneziawg' else meshcore_nebula_port }}"

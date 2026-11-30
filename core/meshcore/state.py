@@ -24,6 +24,21 @@ from meshcore.models import Network
 log = logging.getLogger(__name__)
 
 
+def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
+    """Атомарная запись: временный файл с нужными правами в том же каталоге, fsync, rename."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise MeshError("state_error", f"Не удалось записать файл состояния: {exc.strerror}") from None
+
+
 def default_state_dir() -> Path:
     env = os.environ.get("MESHCORE_STATE_DIR")
     if env:
@@ -60,19 +75,6 @@ class StateStore:
     def _path(self, name: str) -> Path:
         return self._networks / f"{validate_name(name)}.yaml"
 
-    def _write(self, path: Path, text: str) -> None:
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        except OSError as exc:
-            tmp.unlink(missing_ok=True)
-            raise MeshError("state_error", f"Не удалось записать конфигурацию: {exc.strerror}") from None
-
     def _read_text(self, name: str) -> str:
         path = self._path(name)
         try:
@@ -100,7 +102,7 @@ class StateStore:
             path = self._path(network.name)
             if path.exists():
                 raise MeshError("network_exists", f"Сеть «{network.name}» уже существует")
-            self._write(path, dump_network(network))
+            atomic_write(path, dump_network(network))
         log.info("создана сеть %s (%d хостов)", network.name, len(network.hosts))
         return network
 
@@ -112,7 +114,7 @@ class StateStore:
             network = parse_network(updated)
             if network.name != name:
                 raise MeshError("invalid_input", "Имя сети менять нельзя")
-            self._write(self._path(name), dump_network(network))
+            atomic_write(self._path(name), dump_network(network))
         log.info("обновлена сеть %s (%d хостов)", name, len(network.hosts))
         return network
 

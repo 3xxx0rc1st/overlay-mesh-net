@@ -1,0 +1,23 @@
+---
+# Утилиты awg/awg-quick: готовый релиз amneziawg-tools (собран под Ubuntu 22.04, x86_64).
+# Для arm64 готового релиза нет: задайте артефакт в ansible-vars.yml (см. automation/README.md).
+amneziawg_tools_version: v3.1.20260812
+amneziawg_tools_subdir: ubuntu-22.04-amneziawg-tools
+amneziawg_tools_artifacts:
+  amd64:
+    url: https://github.com/amnezia-vpn/amneziawg-tools/releases/download/v3.1.20260812/ubuntu-22.04-amneziawg-tools.zip
+    sha256: 919e9d0a367c7c72f9c16b7d0a9e4840b943628353b2210a33cb4b582785ba56
+  arm64:
+    url: ""
+    sha256: ""
+
+# Userspace-реализация amneziawg-go: у проекта нет бинарных релизов, поэтому она собирается на контроллере
+# и копируется на хосты под их архитектуру (кросс-компиляция, чистый Go без CGO). Исходники пинуются SHA коммита:
+# он однозначно определяет дерево исходников, зависимости проверяет go.sum. Тег здесь только для людей.
+# Версия соответствует amneziawg-tools выше. Лаборатория собирает master: это её дело, Core фиксирует версию.
+amneziawg_go_repo: https://github.com/amnezia-vpn/amneziawg-go.git
+amneziawg_go_tag: v3.1.20260812
+amneziawg_go_commit: 1f50ad736ecca22a9bfc7b4606805ec9ca49fe48
+amneziawg_go_src_dir: "{{ meshcore_controller_cache_dir }}/amneziawg-go-{{ amneziawg_go_commit[:12] }}/src"
+amneziawg_go_out_dir: "{{ meshcore_controller_cache_dir }}/amneziawg-go-{{ amneziawg_go_commit[:12] }}/out"
+amneziawg_go_binary: "{{ amneziawg_go_out_dir }}/amneziawg-go-linux-{{ meshcore_arch | default('') }}"

@@ -1,0 +1,69 @@
+---
+# Идемпотентное развёртывание: Nebula (+ AmneziaWG как underlay) на хостах сети.
+# Порядок: подготовка хостов -> сборка amneziawg-go на контроллере -> бинарники и ключи на хостах ->
+# PKI на контроллере -> конфигурация и запуск.
+# В режиме --check выполняется только подготовка хостов и установка Nebula/утилит: шаги, зависящие от сборки
+# и от ещё не созданных ключей и сертификатов, пропускаются.
+- name: Подготовка хостов
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: true
+  roles:
+    - base
+    - network
+    - firewall
+
+- name: Сборка amneziawg-go на контроллере (под архитектуры хостов)
+  hosts: controller
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Собрать amneziawg-go
+      ansible.builtin.include_role:
+        name: amneziawg
+        tasks_from: build
+      when: meshcore_transport == 'amneziawg' and not ansible_check_mode
+
+- name: Бинарники и ключи на хостах
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: false
+  tasks:
+    - name: AmneziaWG, установка и ключи
+      ansible.builtin.include_role:
+        name: amneziawg
+        tasks_from: prepare
+      when: meshcore_transport == 'amneziawg'
+
+    - name: Nebula, установка и ключи
+      ansible.builtin.include_role:
+        name: nebula
+        tasks_from: prepare
+
+- name: PKI на контроллере
+  hosts: controller
+  become: false
+  gather_facts: true
+  tasks:
+    - name: Выпустить сертификаты Nebula
+      ansible.builtin.include_role:
+        name: nebula
+        tasks_from: pki
+      when: not ansible_check_mode
+
+- name: Конфигурация и запуск служб
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: false
+  tasks:
+    - name: AmneziaWG, конфигурация и запуск
+      ansible.builtin.include_role:
+        name: amneziawg
+        tasks_from: configure
+      when: meshcore_transport == 'amneziawg' and not ansible_check_mode
+
+    - name: Nebula, конфигурация и запуск
+      ansible.builtin.include_role:
+        name: nebula
+        tasks_from: configure
+      when: not ansible_check_mode

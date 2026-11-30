@@ -1,0 +1,35 @@
+# {{ ansible_managed }}
+# Underlay: топология hub-and-spoke. Хабы (lighthouse/relay) имеют Endpoint и слушают порт;
+# клиенты ходят только к хабам (PersistentKeepalive держит соответствие в NAT); пира клиент <-> клиент нет.
+# AllowedIPs строго /32 пира. Приватный ключ подставляется из файла в PostUp и в конфиг не попадает.
+[Interface]
+Address = {{ mesh_awg_ip }}/32
+MTU = {{ meshcore_awg_mtu }}
+{% if mesh_is_hub %}
+ListenPort = {{ meshcore_awg_port }}
+{% endif %}
+PostUp = {{ meshcore_bin_dir }}/awg set %i private-key {{ meshcore_awg_dir }}/private.key
+Jc = {{ meshcore_awg_params.Jc }}
+Jmin = {{ meshcore_awg_params.Jmin }}
+Jmax = {{ meshcore_awg_params.Jmax }}
+S1 = {{ meshcore_awg_params.S1 }}
+S2 = {{ meshcore_awg_params.S2 }}
+H1 = {{ meshcore_awg_params.H1 }}
+H2 = {{ meshcore_awg_params.H2 }}
+H3 = {{ meshcore_awg_params.H3 }}
+H4 = {{ meshcore_awg_params.H4 }}
+{% for peer in groups['mesh'] | sort %}
+{% if peer != inventory_hostname and (mesh_is_hub or hostvars[peer].mesh_is_hub) %}
+
+# {{ peer }}
+[Peer]
+PublicKey = {{ hostvars[peer].awg_public_key }}
+AllowedIPs = {{ hostvars[peer].mesh_awg_ip }}/32
+{% if hostvars[peer].mesh_is_hub %}
+Endpoint = {{ hostvars[peer].mesh_awg_endpoint }}
+{% endif %}
+{% if not mesh_is_hub and hostvars[peer].mesh_is_hub %}
+PersistentKeepalive = 25
+{% endif %}
+{% endif %}
+{% endfor %}

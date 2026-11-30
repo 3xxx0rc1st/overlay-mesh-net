@@ -1,0 +1,73 @@
+---
+# Выполняется на контроллере. Нужны git и Go (go.mod требует 1.25; Go >= 1.21 сам скачает нужный тулчейн,
+# проверяя его по базе контрольных сумм). Из контроллера нужен доступ к github.com и proxy.golang.org.
+- name: Проверить, что на контроллере есть git и Go
+  ansible.builtin.command: "{{ item.cmd }}"
+  loop:
+    - {cmd: git --version, hint: "установите git"}
+    - {cmd: go version, hint: "установите Go (https://go.dev/doc/install); для amneziawg-go нужен Go 1.25 или Go >= 1.21 с автозагрузкой тулчейна"}
+  loop_control:
+    label: "{{ item.cmd }}"
+  register: meshcore_ctl_tools
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Остановиться с понятным сообщением, если инструментов нет
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: "На контроллере не найдено «{{ item.item.cmd.split()[0] }}»: {{ item.item.hint }}"
+    quiet: true
+  loop: "{{ meshcore_ctl_tools.results }}"
+  loop_control:
+    label: "{{ item.item.cmd }}"
+
+- name: Подготовить каталоги сборки
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ meshcore_controller_cache_dir }}"
+    - "{{ amneziawg_go_out_dir }}"
+
+- name: Получить исходники amneziawg-go по зафиксированному коммиту
+  ansible.builtin.git:
+    repo: "{{ amneziawg_go_repo }}"
+    dest: "{{ amneziawg_go_src_dir }}"
+    version: "{{ amneziawg_go_commit }}"
+    update: false
+
+- name: Убедиться, что в рабочем дереве именно зафиксированный коммит
+  ansible.builtin.command: git rev-parse HEAD
+  args:
+    chdir: "{{ amneziawg_go_src_dir }}"
+  register: meshcore_awg_head
+  changed_when: false
+  check_mode: false
+  failed_when: meshcore_awg_head.stdout | trim != amneziawg_go_commit
+
+- name: Собрать amneziawg-go под каждую архитектуру хостов сети
+  ansible.builtin.command:
+    argv: [go, build, -trimpath, -buildvcs=false, -ldflags, "-s -w", -o, "{{ amneziawg_go_out_dir }}/amneziawg-go-linux-{{ item }}", .]
+    chdir: "{{ amneziawg_go_src_dir }}"
+    creates: "{{ amneziawg_go_out_dir }}/amneziawg-go-linux-{{ item }}"
+  environment:
+    GOOS: linux
+    GOARCH: "{{ item }}"
+    CGO_ENABLED: "0"
+  loop: "{{ groups['mesh'] | map('extract', hostvars, 'meshcore_arch') | unique | sort | list }}"
+
+- name: Посчитать sha256 собранных бинарников (для аудита)
+  ansible.builtin.stat:
+    path: "{{ amneziawg_go_out_dir }}/amneziawg-go-linux-{{ item }}"
+    checksum_algorithm: sha256
+  loop: "{{ groups['mesh'] | map('extract', hostvars, 'meshcore_arch') | unique | sort | list }}"
+  register: meshcore_awg_built
+
+- name: Показать sha256 (чтобы зафиксировать в журнале изменений)
+  ansible.builtin.debug:
+    msg: "amneziawg-go {{ amneziawg_go_tag }} linux/{{ item.item }} sha256={{ item.stat.checksum }}"
+  loop: "{{ meshcore_awg_built.results }}"
+  loop_control:
+    label: "{{ item.item }}"

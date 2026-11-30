@@ -73,6 +73,8 @@ class Network:
     nebula_port: int = 4242
     awg_port: int = 51820
     awg_subnet: str = "10.67.0.0/24"
+    nebula_mtu: int = 1300
+    awg_mtu: int = 1420
 
     def host(self, name: str) -> Host | None:
         return next((h for h in self.hosts if h.name == name), None)
@@ -86,7 +88,7 @@ class Network:
             "name": self.name,
             "overlay_cidr": self.overlay_cidr,
             "transport": self.transport.value,
-            "nebula": {"port": self.nebula_port},
-            "amneziawg": {"port": self.awg_port, "subnet": self.awg_subnet},
+            "nebula": {"port": self.nebula_port, "mtu": self.nebula_mtu},
+            "amneziawg": {"port": self.awg_port, "subnet": self.awg_subnet, "mtu": self.awg_mtu},
             "hosts": [h.to_dict() for h in self.hosts],
         }

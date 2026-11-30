@@ -1,0 +1,81 @@
+---
+# Актуальное состояние сети: службы, интерфейсы, handshake'и underlay, связность overlay, срок сертификата.
+# Ничего не меняет. Результат по каждому хосту пишется в {{ meshcore_result_dir }}/<host>.json (читает Core).
+- name: Состояние хостов
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: false
+  tasks:
+    - name: Состояние служб
+      # is-active возвращает состояние и для отсутствующей службы; модуль systemd в этом случае падает
+      ansible.builtin.command: "systemctl is-active {{ item }}"  # noqa: command-instead-of-module
+      loop:
+        - "{{ meshcore_nebula_unit }}"
+        - "{{ meshcore_awg_unit }}"
+      register: meshcore_units
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Наличие интерфейсов
+      ansible.builtin.command: "ip -o link show {{ item }}"
+      loop:
+        - "{{ meshcore_nebula_iface }}"
+        - "{{ meshcore_awg_iface }}"
+      register: meshcore_links
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Число пиров underlay с состоявшимся handshake
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        {{ meshcore_bin_dir }}/awg show {{ meshcore_awg_iface }} latest-handshakes 2>/dev/null | awk '$2 > 0' | wc -l
+      args:
+        executable: /bin/bash
+      register: meshcore_handshakes
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: meshcore_transport == 'amneziawg'
+
+    - name: Связность overlay (ping остальных хостов)
+      ansible.builtin.command: "ping -c 1 -W 2 -n {{ hostvars[item].mesh_overlay_ip }}"
+      loop: "{{ groups['mesh'] | sort | reject('equalto', inventory_hostname) | list }}"
+      register: meshcore_ping
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Срок действия сертификата Nebula
+      ansible.builtin.command: "{{ meshcore_bin_dir }}/nebula-cert print -json -path {{ meshcore_nebula_dir }}/host.crt"
+      register: meshcore_cert
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Записать результат
+      ansible.builtin.copy:
+        content: "{{ meshcore_status | to_nice_json }}\n"
+        dest: "{{ meshcore_result_dir }}/{{ inventory_hostname }}.json"
+        mode: "0600"
+      delegate_to: ctl
+      become: false
+      check_mode: false
+      changed_when: false
+      vars:
+        # nebula-cert print -json: в 1.9.x объект, в более новых версиях возможен список
+        meshcore_cert_json: "{{ (meshcore_cert.stdout | from_json) if meshcore_cert.rc == 0 else {} }}"
+        meshcore_cert_obj: "{{ meshcore_cert_json[0] if (meshcore_cert_json is sequence and meshcore_cert_json is not mapping) else meshcore_cert_json }}"
+        meshcore_status:
+          host: "{{ inventory_hostname }}"
+          services:
+            nebula: "{{ meshcore_units.results[0].stdout | default('', true) | trim | default('unknown', true) }}"
+            amneziawg: "{{ (meshcore_units.results[1].stdout | default('', true) | trim | default('unknown', true)) if meshcore_transport == 'amneziawg' else 'n/a' }}"
+          interfaces:
+            nebula: "{{ meshcore_links.results[0].rc == 0 }}"
+            amneziawg: "{{ (meshcore_links.results[1].rc == 0) if meshcore_transport == 'amneziawg' else none }}"
+          handshakes: "{{ (meshcore_handshakes.stdout | default('0') | trim | int) if meshcore_transport == 'amneziawg' else none }}"
+          peers_ok: "{{ meshcore_ping.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
+          peers_down: "{{ meshcore_ping.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
+          cert_not_after: "{{ meshcore_cert_obj.details.notAfter | default('') if meshcore_cert_obj is mapping else '' }}"

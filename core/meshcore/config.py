@@ -108,6 +108,13 @@ def _port(value: Any, path: str, errs: _Errors) -> int | None:
     return value
 
 
+def _mtu(value: Any, path: str, errs: _Errors) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 576 <= value <= 9000:
+        errs.add(path, "MTU должен быть целым числом от 576 до 9000")
+        return None
+    return value
+
+
 def _network(value: Any, path: str, errs: _Errors) -> ipaddress.IPv4Network | None:
     try:
         net = ipaddress.ip_network(value, strict=True) if isinstance(value, str) else None
@@ -165,8 +172,11 @@ def _ssh(raw: Any, path: str, errs: _Errors) -> SshAccess:
         user = "root"
     port = _port(raw["port"], _join(path, "port"), errs) if "port" in raw else 22
     key_file = raw.get("key_file")
-    if key_file is not None and (not isinstance(key_file, str) or not key_file.strip() or "\n" in key_file or "\0" in key_file):
-        errs.add(_join(path, "key_file"), "ожидается путь к файлу ключа на контроллере")
+    if key_file is not None and (
+        not isinstance(key_file, str) or not key_file.strip()
+        or any(ch in key_file for ch in ("\n", "\0", "{{", "{%", "{#"))
+    ):
+        errs.add(_join(path, "key_file"), "ожидается путь к файлу ключа на контроллере (без переводов строк и шаблонных конструкций)")
         key_file = None
     become = raw.get("become", user != "root")
     if not isinstance(become, bool):
@@ -277,15 +287,17 @@ def parse_network(data: Any) -> Network:
         errs.add("transport", "допустимо: amneziawg, direct")
         transport = Transport.AMNEZIAWG
 
-    nebula_port = 4242
+    nebula_port, nebula_mtu, awg_mtu = 4242, 1300, 1420
     nebula = data.get("nebula")
     if nebula is not None:
         if not isinstance(nebula, dict):
             errs.add("nebula", "ожидается объект с полем port")
         else:
-            _unknown(nebula, {"port"}, "nebula", errs)
+            _unknown(nebula, {"port", "mtu"}, "nebula", errs)
             if "port" in nebula:
                 nebula_port = _port(nebula["port"], "nebula.port", errs) or 4242
+            if "mtu" in nebula:
+                nebula_mtu = _mtu(nebula["mtu"], "nebula.mtu", errs) or nebula_mtu
 
     awg_port, awg_subnet_raw = 51820, _DEFAULT_AWG_SUBNET
     awg_section = data.get("amneziawg")
@@ -293,13 +305,18 @@ def parse_network(data: Any) -> Network:
         if not isinstance(awg_section, dict):
             errs.add("amneziawg", "ожидается объект с полями port, subnet")
         else:
-            _unknown(awg_section, {"port", "subnet"}, "amneziawg", errs)
+            _unknown(awg_section, {"port", "subnet", "mtu"}, "amneziawg", errs)
             if "port" in awg_section:
                 awg_port = _port(awg_section["port"], "amneziawg.port", errs) or 51820
+            if "mtu" in awg_section:
+                awg_mtu = _mtu(awg_section["mtu"], "amneziawg.mtu", errs) or awg_mtu
             awg_subnet_raw = awg_section.get("subnet", _DEFAULT_AWG_SUBNET)
     awg = _network(awg_subnet_raw, "amneziawg.subnet", errs)
     if transport is Transport.AMNEZIAWG and overlay is not None and awg is not None and overlay.overlaps(awg):
         errs.add("amneziawg.subnet", f"подсеть пересекается с overlay_cidr {overlay}")
+
+    if transport is Transport.AMNEZIAWG and nebula_mtu > awg_mtu - 60:
+        errs.add("nebula.mtu", f"Nebula идёт внутри AmneziaWG: mtu не должен превышать amneziawg.mtu - 60 ({awg_mtu - 60})")
 
     raw_hosts = data.get("hosts")
     parsed: list[tuple[int, Host]] = []
@@ -326,4 +343,6 @@ def parse_network(data: Any) -> Network:
         nebula_port=nebula_port,
         awg_port=awg_port,
         awg_subnet=str(awg),
+        nebula_mtu=nebula_mtu,
+        awg_mtu=awg_mtu,
     )

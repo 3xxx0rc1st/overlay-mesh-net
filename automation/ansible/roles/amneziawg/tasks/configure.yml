@@ -1,0 +1,41 @@
+---
+# Параметры обфускации общие для сети и лежат на контроллере (0600); в логи они не попадают.
+- name: Прочитать параметры обфускации AmneziaWG
+  ansible.builtin.set_fact:
+    meshcore_awg_params: "{{ lookup('ansible.builtin.file', meshcore_awg_params_file) | from_json }}"
+  no_log: "{{ not meshcore_debug | bool }}"
+
+- name: Установить конфигурацию underlay
+  ansible.builtin.template:
+    src: awg.conf.j2
+    dest: "{{ meshcore_awg_dir }}/{{ meshcore_awg_iface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: "{{ not meshcore_debug | bool }}"
+  notify: Перезапустить AmneziaWG
+
+- name: Установить unit underlay
+  ansible.builtin.template:
+    src: meshcore-awg.service.j2
+    dest: "/etc/systemd/system/{{ meshcore_awg_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Перезапустить AmneziaWG
+
+- name: Применить изменения до запуска служб
+  ansible.builtin.meta: flush_handlers
+
+- name: Перезапустить underlay после обновления бинарников
+  ansible.builtin.systemd:
+    name: "{{ meshcore_awg_unit }}"
+    state: restarted
+    daemon_reload: true
+  when: meshcore_awg_bin_changed | default(false) | bool
+
+- name: Включить и запустить underlay
+  ansible.builtin.systemd:
+    name: "{{ meshcore_awg_unit }}"
+    enabled: true
+    state: started

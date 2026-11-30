@@ -139,6 +139,34 @@ class InvalidConfigTests(unittest.TestCase):
         self.assertGreaterEqual(len(errors_of(data).details), 3)
 
 
+class MtuAndPathTests(unittest.TestCase):
+    def test_defaults_and_roundtrip(self):
+        net = parse_network(BASE)
+        self.assertEqual((net.nebula_mtu, net.awg_mtu), (1300, 1420))
+        self.assertEqual(net.to_dict()["nebula"], {"port": 4242, "mtu": 1300})
+        self.assertEqual(load_network(dump_network(net)), net)
+
+    def test_mtu_range_and_consistency(self):
+        for bad in (100, 9001, "1300", True):
+            self.assertIn("nebula.mtu", paths(errors_of(cfg(nebula={"mtu": bad}))), bad)
+        self.assertIn("amneziawg.mtu", paths(errors_of(cfg(amneziawg={"mtu": 100}))))
+        # Nebula внутри AmneziaWG должен помещаться с запасом 60 байт
+        self.assertIn("nebula.mtu", paths(errors_of(cfg(nebula={"mtu": 1400}))))
+        self.assertEqual(parse_network(cfg(nebula={"mtu": 1360})).nebula_mtu, 1360)
+
+    def test_mtu_relation_is_not_checked_without_underlay(self):
+        data = cfg(transport="direct", nebula={"mtu": 1400})
+        for h in data["hosts"]:
+            h.pop("awg_ip")
+        self.assertEqual(parse_network(data).nebula_mtu, 1400)
+
+    def test_key_file_rejects_template_constructs(self):
+        for bad in ("{{ lookup('pipe','id') }}", "~/.ssh/{% if x %}k{% endif %}", "a{#c#}b", "a\nb"):
+            data = cfg()
+            data["hosts"][1]["ssh"]["key_file"] = bad
+            self.assertIn("hosts[1].ssh.key_file", paths(errors_of(data)), bad)
+
+
 class SecretTests(unittest.TestCase):
     def test_secret_like_keys_are_rejected_and_values_not_echoed(self):
         samples = [

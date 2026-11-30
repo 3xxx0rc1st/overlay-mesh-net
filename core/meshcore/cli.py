@@ -2,7 +2,8 @@
 
 Правила: в stdout — ровно один JSON-документ; логи — только в stderr (с маскированием секретов);
 данные для команд читаются из файла или из stdin (`--file -`), а не из аргументов командной строки.
-Код возврата: 0 — успех, 2 — ожидаемая ошибка (JSON с полем error), 1 — непредвиденная ошибка.
+Код возврата: 0 — успех, 2 — ожидаемая ошибка (JSON с полем error), 3 — операция выполнена, но результат
+отрицательный (check не пройден, deploy не удался), 1 — непредвиденная ошибка.
 """
 
 from __future__ import annotations
@@ -10,12 +11,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 from meshcore import CONTRACT_VERSION, __version__
+from meshcore.backends import BACKEND_NAMES, get_backend
 from meshcore.config import load_yaml, parse_network, validate_name
+from meshcore.deployments import DeploymentStore, now_iso
 from meshcore.errors import MeshError
+from meshcore.models import Network
 from meshcore.redact import setup_logging
 from meshcore.state import StateStore
 
@@ -77,6 +84,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p = host.add_parser("remove", help="убрать хост из конфигурации (сервисы на самом хосте не удаляются)")
     p.add_argument("network")
     p.add_argument("host")
+
+    for name, text in (("check", "проверить SSH-доступность и системные требования хостов"),
+                       ("status", "фактическое состояние сети"),
+                       ("topology", "топология сети")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("network")
+        p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
+    p = sub.add_parser("deploy", help="развернуть сеть на хостах (идемпотентно)")
+    p.add_argument("network")
+    p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
+    p.add_argument("--dry-run", action="store_true", help="пробный прогон без изменений на хостах")
+    p.add_argument("--detach", action="store_true", help="запустить в фоне и сразу вернуть идентификатор развёртывания")
+    p.add_argument("--deployment-id", help=argparse.SUPPRESS)
+
+    dep = sub.add_parser("deployment", help="записи о развёртываниях").add_subparsers(
+        dest="action", required=True, parser_class=_Parser)
+    p = dep.add_parser("list", help="развёртывания сети, новые первыми")
+    p.add_argument("network")
+    p = dep.add_parser("show", help="статус развёртывания (по умолчанию последнего)")
+    p.add_argument("network")
+    p.add_argument("deployment_id", nargs="?", default="latest")
     return parser
 
 
@@ -113,12 +141,91 @@ def _host_remove(store: StateStore, network: str, name: str) -> dict[str, Any]:
     return {"network": net.to_dict(), "removed": name}
 
 
-def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
+def _finish(record: dict[str, Any], ds: DeploymentStore, **changes: Any) -> None:
+    record.update(finished_at=now_iso(), **changes)
+    ds.save(record)
+
+
+def _deploy(store: StateStore, net: Network, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    ds = DeploymentStore(store.root)
+    if args.detach:
+        with ds.lock(net.name):  # ранний отказ, если развёртывание уже идёт
+            pass
+        record = ds.create(net.name, dry_run=args.dry_run)
+        logs = store.root / "logs"
+        logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(logs / f"{record['id']}.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            [str(Path(__file__).resolve().parents[1])] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+        cmd = [sys.executable, "-m", "meshcore", "--state-dir", str(store.root), "deploy", net.name,
+               "--backend", args.backend, "--deployment-id", record["id"]] + (["--dry-run"] if args.dry_run else [])
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=env, start_new_session=True)
+        finally:
+            os.close(fd)
+        record["pid"] = proc.pid
+        ds.save(record)
+        return {"deployment": record}, 0
+
+    record = ds.get(net.name, args.deployment_id) if args.deployment_id else None
+    try:
+        with ds.lock(net.name):
+            return _run_deploy(ds, store, net, args, record)
+    except MeshError as exc:
+        if exc.code == "deployment_in_progress" and record is not None:
+            _finish(record, ds, state="failed", error=exc.to_dict())
+        raise
+
+
+def _run_deploy(ds: DeploymentStore, store: StateStore, net: Network, args: argparse.Namespace,
+                record: dict[str, Any] | None) -> tuple[dict[str, Any], int]:
+    if record is None:
+        record = ds.create(net.name, dry_run=args.dry_run)
+    record.update(state="running", started_at=now_iso(), pid=os.getpid())
+    ds.save(record)
+    try:
+        result = get_backend(args.backend, store.root).deploy(net, dry_run=args.dry_run)
+    except MeshError as exc:
+        _finish(record, ds, state="failed", error=exc.to_dict())
+        raise
+    except Exception:
+        _finish(record, ds, state="failed", error={"code": "internal_error", "message": "Непредвиденная ошибка"})
+        raise
+    _finish(record, ds, state=result.state, result=result.to_dict())
+    return {"deployment": record}, 0 if result.state == "succeeded" else 3
+
+
+def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "validate":
         net = parse_network(load_yaml(_read_input(args.file)))
-        return {"valid": True, "network": net.to_dict()}
+        return {"valid": True, "network": net.to_dict()}, 0
 
     store = StateStore(args.state_dir)
+    if args.command in ("check", "status", "topology", "deploy"):
+        net = store.load(args.network)
+        if args.command == "deploy":
+            return _deploy(store, net, args)
+        backend = get_backend(args.backend, store.root)
+        if args.command == "topology":
+            return {"topology": backend.topology(net)}, 0
+        if args.command == "status":
+            return {"status": backend.status(net).to_dict()}, 0
+        checks = backend.check_hosts(net)
+        ok = all(c.ok for c in checks)
+        return {"network": net.name, "ok": ok, "hosts": [c.to_dict() for c in checks]}, 0 if ok else 3
+
+    if args.command == "deployment":
+        ds = DeploymentStore(store.root)
+        validate_name(args.network)
+        if args.action == "list":
+            return {"deployments": [{k: r[k] for k in ("id", "state", "dry_run", "created_at", "finished_at")}
+                                    for r in ds.list(args.network)]}, 0
+        return {"deployment": ds.get(args.network, args.deployment_id)}, 0
+
+    return _registry(args, store), 0
+
+
+def _registry(args: argparse.Namespace, store: StateStore) -> dict[str, Any]:
     if args.command == "network":
         if args.action == "create":
             net = store.create(parse_network(load_yaml(_read_input(args.file))))
@@ -145,8 +252,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _build_parser().parse_args(argv)
         setup_logging(args.verbose)
-        emit(_dispatch(args))
-        return 0
+        payload, code = _dispatch(args)
+        emit(payload)
+        return code
     except MeshError as exc:
         emit({"error": exc.to_dict()})
         return exc.exit_code

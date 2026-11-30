@@ -1,0 +1,55 @@
+---
+- name: Установить сертификат CA
+  ansible.builtin.copy:
+    src: "{{ meshcore_secrets_dir }}/nebula/ca.crt"
+    dest: "{{ meshcore_nebula_dir }}/ca.crt"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Перезапустить Nebula
+
+- name: Установить сертификат хоста
+  ansible.builtin.copy:
+    src: "{{ meshcore_secrets_dir }}/nebula/certs/{{ nebula_cert_filename }}"
+    dest: "{{ meshcore_nebula_dir }}/host.crt"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    nebula_cert_host: "{{ inventory_hostname }}"
+  notify: Перезапустить Nebula
+
+- name: Установить конфигурацию Nebula (проверяется через nebula -test до записи)
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ meshcore_nebula_dir }}/config.yml"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: "{{ meshcore_bin_dir }}/nebula -test -config %s"
+  notify: Перезапустить Nebula
+
+- name: Установить unit Nebula
+  ansible.builtin.template:
+    src: meshcore-nebula.service.j2
+    dest: "/etc/systemd/system/{{ meshcore_nebula_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Перезапустить Nebula
+
+- name: Применить изменения до запуска служб
+  ansible.builtin.meta: flush_handlers
+
+- name: Перезапустить Nebula после обновления бинарников
+  ansible.builtin.systemd:
+    name: "{{ meshcore_nebula_unit }}"
+    state: restarted
+    daemon_reload: true
+  when: meshcore_nebula_bin_changed | default(false) | bool
+
+- name: Включить и запустить Nebula
+  ansible.builtin.systemd:
+    name: "{{ meshcore_nebula_unit }}"
+    enabled: true
+    state: started

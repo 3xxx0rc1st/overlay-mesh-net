@@ -1,0 +1,13 @@
+---
+# Константы, общие для всех ролей. Версии и контрольные суммы бинарников лежат в defaults своих ролей.
+meshcore_awg_iface: awg0
+meshcore_nebula_iface: nebula1
+meshcore_awg_dir: /etc/amneziawg
+meshcore_nebula_dir: /etc/nebula
+meshcore_cache_dir: /var/cache/meshcore
+meshcore_bin_dir: /usr/local/bin
+meshcore_awg_unit: meshcore-awg.service
+meshcore_nebula_unit: meshcore-nebula.service
+meshcore_firewall_unit: meshcore-firewall.service
+# true — показывать содержимое задач с секретами (только для отладки!)
+meshcore_debug: false

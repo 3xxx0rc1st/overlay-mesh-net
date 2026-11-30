@@ -43,7 +43,9 @@ class HostStatus:
     host: str
     # running | degraded | stopped | unreachable | unknown
     state: str
-    services: dict[str, str] = field(default_factory=dict)  # {"nebula": "running", "amneziawg": "running"}
+    services: dict[str, str] = field(default_factory=dict)  # {"nebula": "active", "amneziawg": "active"}
+    peers: dict[str, bool] = field(default_factory=dict)  # достижимость остальных хостов по overlay
+    details: dict[str, Any] = field(default_factory=dict)  # handshakes, cert_not_after, ...
     diagnostic: str | None = None
 
     def to_dict(self) -> dict[str, Any]:

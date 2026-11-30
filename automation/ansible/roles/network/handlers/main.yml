@@ -1,0 +1,4 @@
+---
+- name: Применить sysctl Core
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-meshcore.conf
+  changed_when: true
