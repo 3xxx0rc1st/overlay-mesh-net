@@ -1,0 +1,36 @@
+---
+- name: Проверить согласованность MTU (Nebula должен помещаться в underlay с запасом 60 байт)
+  ansible.builtin.assert:
+    that: meshcore_nebula_mtu | int <= meshcore_awg_mtu | int - 60
+    fail_msg: "nebula.mtu ({{ meshcore_nebula_mtu }}) должен быть не больше amneziawg.mtu - 60 ({{ meshcore_awg_mtu | int - 60 }})"
+    quiet: true
+  when: meshcore_transport == 'amneziawg'
+
+- name: Загрузить модуль tun
+  ansible.builtin.command: modprobe tun
+  args:
+    creates: /dev/net/tun
+
+- name: Загружать модуль tun при старте системы
+  ansible.builtin.copy:
+    content: "tun\n"
+    dest: /etc/modules-load.d/meshcore.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Настроить маршрутизацию IPv4
+  ansible.builtin.copy:
+    content: "net.ipv4.ip_forward = 1\n"
+    dest: /etc/sysctl.d/90-meshcore.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Применить sysctl Core
+  when: meshcore_ip_forward | bool
+
+- name: Не менять маршрутизацию, если она не запрошена
+  ansible.builtin.file:
+    path: /etc/sysctl.d/90-meshcore.conf
+    state: absent
+  when: not (meshcore_ip_forward | bool)

@@ -1,0 +1,21 @@
+---
+# Версия и суммы совпадают с lab/Dockerfile (SHASUM256.txt релиза v1.9.7). При смене версии обновите суммы.
+nebula_version: "1.9.7"
+nebula_artifacts:
+  amd64:
+    sha256: b748bd78b81e8a484ec7e35ad1c620807397c978780e8322d2148b87041e6525
+  arm64:
+    sha256: 009d98724cb430d911cdc53ea9e16373ff7f3d98ada82ec1c09796e6168cddac
+nebula_url: "https://github.com/slackhq/nebula/releases/download/v{{ nebula_version }}/nebula-linux-{{ meshcore_arch }}.tar.gz"
+
+nebula_group: mesh
+nebula_ca_duration: 87600h      # 10 лет
+nebula_cert_duration: 8760h     # 1 год; просроченный сертификат перевыпускается при следующем deploy
+nebula_lighthouse_interval: 60
+nebula_log_level: info
+
+# Имя файла сертификата включает IP и отпечаток публичного ключа: смена любого из них даёт новый файл
+# и, значит, перевыпуск. nebula_cert_host задаётся в задаче (имя хоста сети).
+nebula_cert_filename: >-
+  {{ nebula_cert_host }}_{{ hostvars[nebula_cert_host].mesh_overlay_ip }}_{{ hostvars[nebula_cert_host].nebula_public_key | hash('sha1') | truncate(10, True, '') }}.crt
+nebula_ctl_dir: "{{ meshcore_controller_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_ctl_arch | default('') }}"

@@ -1,0 +1,119 @@
+---
+# Выполняется на контроллере. Закрытый ключ CA никогда не покидает контроллер (каталог 0700, файл 0600).
+- name: Проверить платформу контроллера
+  ansible.builtin.assert:
+    that:
+      - ansible_system == 'Linux'
+      - ansible_architecture in ['x86_64', 'aarch64']
+    fail_msg: "Контроллер должен быть Linux (x86_64 или aarch64), найдено: {{ ansible_system }} {{ ansible_architecture }}"
+    quiet: true
+
+- name: Определить архитектуру контроллера
+  ansible.builtin.set_fact:
+    meshcore_ctl_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+
+- name: Создать каталоги PKI на контроллере
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ meshcore_secrets_dir }}"
+    - "{{ meshcore_secrets_dir }}/nebula"
+    - "{{ meshcore_secrets_dir }}/nebula/pub"
+    - "{{ meshcore_secrets_dir }}/nebula/certs"
+    - "{{ meshcore_controller_cache_dir }}"
+    - "{{ nebula_ctl_dir }}"
+
+- name: Скачать nebula-cert для контроллера (с проверкой sha256)
+  ansible.builtin.get_url:
+    url: "https://github.com/slackhq/nebula/releases/download/v{{ nebula_version }}/nebula-linux-{{ meshcore_ctl_arch }}.tar.gz"
+    dest: "{{ nebula_ctl_dir }}.tar.gz"
+    checksum: "sha256:{{ nebula_artifacts[meshcore_ctl_arch].sha256 }}"
+    mode: "0644"
+
+- name: Распаковать nebula-cert на контроллере
+  ansible.builtin.unarchive:
+    src: "{{ nebula_ctl_dir }}.tar.gz"
+    dest: "{{ nebula_ctl_dir }}"
+    creates: "{{ nebula_ctl_dir }}/nebula-cert"
+
+- name: Создать CA сети
+  ansible.builtin.command:
+    argv:
+      - "{{ nebula_ctl_dir }}/nebula-cert"
+      - ca
+      - -name
+      - "{{ meshcore_network }} CA"
+      - -duration
+      - "{{ nebula_ca_duration }}"
+      - -out-crt
+      - "{{ meshcore_secrets_dir }}/nebula/ca.crt"
+      - -out-key
+      - "{{ meshcore_secrets_dir }}/nebula/ca.key"
+  args:
+    creates: "{{ meshcore_secrets_dir }}/nebula/ca.key"
+
+- name: Сохранить публичные ключи хостов
+  ansible.builtin.copy:
+    content: "{{ hostvars[item].nebula_public_key }}"
+    dest: "{{ meshcore_secrets_dir }}/nebula/pub/{{ item }}.pub"
+    mode: "0600"
+  loop: "{{ groups['mesh'] | sort }}"
+
+- name: Проверить действующие сертификаты (CA, срок действия)
+  ansible.builtin.command:
+    argv:
+      - "{{ nebula_ctl_dir }}/nebula-cert"
+      - verify
+      - -ca
+      - "{{ meshcore_secrets_dir }}/nebula/ca.crt"
+      - -crt
+      - "{{ meshcore_secrets_dir }}/nebula/certs/{{ nebula_cert_filename }}"
+  vars:
+    nebula_cert_host: "{{ item }}"
+  loop: "{{ groups['mesh'] | sort }}"
+  register: nebula_cert_verify
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Удалить просроченные или повреждённые сертификаты
+  ansible.builtin.file:
+    path: "{{ meshcore_secrets_dir }}/nebula/certs/{{ nebula_cert_filename }}"
+    state: absent
+  vars:
+    nebula_cert_host: "{{ item.item }}"
+  loop: "{{ nebula_cert_verify.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0
+
+- name: Выпустить сертификаты хостов
+  ansible.builtin.command:
+    argv:
+      - "{{ nebula_ctl_dir }}/nebula-cert"
+      - sign
+      - -ca-crt
+      - "{{ meshcore_secrets_dir }}/nebula/ca.crt"
+      - -ca-key
+      - "{{ meshcore_secrets_dir }}/nebula/ca.key"
+      - -name
+      - "{{ item.item }}"
+      - -ip
+      - "{{ hostvars[item.item].mesh_overlay_ip }}/{{ meshcore_overlay_prefix }}"
+      - -groups
+      - "{{ nebula_group }}"
+      - -duration
+      - "{{ nebula_cert_duration }}"
+      - -in-pub
+      - "{{ meshcore_secrets_dir }}/nebula/pub/{{ item.item }}.pub"
+      - -out-crt
+      - "{{ meshcore_secrets_dir }}/nebula/certs/{{ nebula_cert_filename }}"
+  vars:
+    nebula_cert_host: "{{ item.item }}"
+  loop: "{{ nebula_cert_verify.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true
+  when: item.rc != 0

@@ -1,0 +1,59 @@
+---
+# Проверка SSH-доступности и системных требований. Ничего на хостах не меняет.
+# Результат по каждому хосту пишется в {{ meshcore_result_dir }}/<host>.json (читает Core).
+- name: Проверка хостов
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: true
+  tasks:
+    - name: Узнать эффективного пользователя
+      ansible.builtin.command: id -u
+      register: meshcore_uid
+      changed_when: false
+      check_mode: false
+
+    - name: Проверить наличие tun
+      ansible.builtin.command: modinfo tun
+      register: meshcore_modinfo
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Проверить /dev/net/tun
+      ansible.builtin.stat:
+        path: /dev/net/tun
+      register: meshcore_tun_dev
+
+    - name: Собрать требования
+      ansible.builtin.set_fact:
+        meshcore_requirements:
+          - name: os
+            ok: >-
+              {{ (ansible_distribution == 'Debian' and ansible_distribution_major_version | int >= 12) or
+                 (ansible_distribution == 'Ubuntu' and ansible_distribution_version is version('22.04', '>=')) }}
+            detail: "{{ ansible_distribution }} {{ ansible_distribution_version }} (нужны Debian 12+ или Ubuntu 22.04+)"
+          - name: arch
+            ok: "{{ ansible_architecture in ['x86_64', 'aarch64'] }}"
+            detail: "{{ ansible_architecture }}"
+          - name: systemd
+            ok: "{{ ansible_service_mgr == 'systemd' }}"
+            detail: "{{ ansible_service_mgr }}"
+          - name: privileges
+            ok: "{{ meshcore_uid.stdout | trim == '0' }}"
+            detail: "uid={{ meshcore_uid.stdout | trim }} (нужен root или sudo без пароля)"
+          - name: tun
+            ok: "{{ meshcore_tun_dev.stat.exists or meshcore_modinfo.rc == 0 }}"
+            detail: >-
+              {{ '/dev/net/tun есть' if meshcore_tun_dev.stat.exists else
+                 ('модуль tun доступен' if meshcore_modinfo.rc == 0 else
+                  'нет /dev/net/tun и модуля tun (в контейнерах и OpenVZ tun включается у провайдера)') }}
+
+    - name: Записать результат
+      ansible.builtin.copy:
+        content: "{{ {'host': inventory_hostname, 'requirements': meshcore_requirements} | to_nice_json }}\n"
+        dest: "{{ meshcore_result_dir }}/{{ inventory_hostname }}.json"
+        mode: "0600"
+      delegate_to: ctl
+      become: false
+      check_mode: false
+      changed_when: false

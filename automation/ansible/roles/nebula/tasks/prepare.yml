@@ -1,0 +1,59 @@
+---
+- name: Скачать Nebula (с проверкой sha256)
+  ansible.builtin.get_url:
+    url: "{{ nebula_url }}"
+    dest: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}.tar.gz"
+    checksum: "sha256:{{ nebula_artifacts[meshcore_arch].sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Подготовить каталог распаковки Nebula
+  ansible.builtin.file:
+    path: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Распаковать Nebula
+  ansible.builtin.unarchive:
+    src: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}.tar.gz"
+    dest: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}"
+    remote_src: true
+    creates: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}/nebula"
+
+- name: Установить nebula и nebula-cert
+  ansible.builtin.copy:
+    src: "{{ meshcore_cache_dir }}/nebula-{{ nebula_version }}-{{ meshcore_arch }}/{{ item }}"
+    dest: "{{ meshcore_bin_dir }}/{{ item }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [nebula, nebula-cert]
+  register: meshcore_nebula_bin_install
+
+- name: Запомнить, обновились ли бинарники Nebula
+  ansible.builtin.set_fact:
+    meshcore_nebula_bin_changed: "{{ meshcore_nebula_bin_install.changed }}"
+
+# Приватный ключ Nebula создаётся на хосте и с него не уходит; контроллер подписывает только публичный.
+- name: Создать ключевую пару Nebula на хосте
+  ansible.builtin.command: >-
+    {{ meshcore_bin_dir }}/nebula-cert keygen
+    -out-key {{ meshcore_nebula_dir }}/host.key -out-pub {{ meshcore_nebula_dir }}/host.pub
+  args:
+    creates: "{{ meshcore_nebula_dir }}/host.key"
+  when: not ansible_check_mode
+
+- name: Прочитать публичный ключ Nebula
+  ansible.builtin.slurp:
+    src: "{{ meshcore_nebula_dir }}/host.pub"
+  register: meshcore_nebula_pub
+  when: not ansible_check_mode
+
+- name: Запомнить публичный ключ Nebula
+  ansible.builtin.set_fact:
+    nebula_public_key: "{{ meshcore_nebula_pub.content | b64decode }}"
+  when: not ansible_check_mode

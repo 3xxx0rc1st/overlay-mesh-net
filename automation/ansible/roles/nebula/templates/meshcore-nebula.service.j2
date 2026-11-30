@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Core: Nebula overlay ({{ meshcore_network }})
+After=network-online.target{{ ' ' ~ meshcore_awg_unit if meshcore_transport == 'amneziawg' else '' }}
+Wants=network-online.target
+{% if meshcore_transport == 'amneziawg' %}
+Requires={{ meshcore_awg_unit }}
+{% endif %}
+
+[Service]
+ExecStart={{ meshcore_bin_dir }}/nebula -config {{ meshcore_nebula_dir }}/config.yml
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+---
+- name: Перезапустить Nebula
+  ansible.builtin.systemd:
+    name: "{{ meshcore_nebula_unit }}"
+    state: restarted
+    daemon_reload: true

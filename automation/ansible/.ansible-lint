@@ -1,0 +1,6 @@
+---
+# meshcore_* — сквозной префикс переменных проекта (инвентарь и несколько ролей), а не префикс одной роли.
+skip_list:
+  - var-naming[no-role-prefix]
+exclude_paths:
+  - tests/

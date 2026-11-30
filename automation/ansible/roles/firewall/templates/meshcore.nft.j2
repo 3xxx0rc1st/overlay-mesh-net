@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Собственная таблица Core: чужие правила хоста не затрагиваются.
+# Underlay-интерфейс {{ meshcore_awg_iface }} пропускает только Nebula (UDP {{ meshcore_nebula_port }}) и ICMP echo,
+# остальное (SSH, локальные сервисы) через underlay недоступно.
+table inet meshcore
+delete table inet meshcore
+table inet meshcore {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname "{{ meshcore_awg_iface }}" ct state established,related accept
+    iifname "{{ meshcore_awg_iface }}" udp dport {{ meshcore_nebula_port }} accept
+    iifname "{{ meshcore_awg_iface }}" icmp type echo-request accept
+    iifname "{{ meshcore_awg_iface }}" drop
+  }
+}

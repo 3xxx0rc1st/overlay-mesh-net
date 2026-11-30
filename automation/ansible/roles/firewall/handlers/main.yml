@@ -1,0 +1,6 @@
+---
+- name: Перезапустить firewall Core
+  ansible.builtin.systemd:
+    name: "{{ meshcore_firewall_unit }}"
+    state: restarted
+    daemon_reload: true

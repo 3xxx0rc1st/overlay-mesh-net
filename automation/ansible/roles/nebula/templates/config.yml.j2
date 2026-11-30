@@ -1,0 +1,79 @@
+# {{ ansible_managed }}
+{% set awg = meshcore_transport == 'amneziawg' %}
+pki:
+  ca: {{ meshcore_nebula_dir }}/ca.crt
+  cert: {{ meshcore_nebula_dir }}/host.crt
+  key: {{ meshcore_nebula_dir }}/host.key
+
+{% if not mesh_is_lighthouse %}
+static_host_map:
+{% for lh in meshcore_lighthouses %}
+  "{{ lh.overlay_ip }}": ["{{ lh.nebula_endpoint }}"]
+{% endfor %}
+
+{% endif %}
+lighthouse:
+  am_lighthouse: {{ mesh_is_lighthouse | bool | lower }}
+  interval: {{ nebula_lighthouse_interval }}
+{% if not mesh_is_lighthouse %}
+  hosts:
+{% for lh in meshcore_lighthouses %}
+    - "{{ lh.overlay_ip }}"
+{% endfor %}
+{% endif %}
+{% if awg %}
+  # В overlay анонсируется только адрес underlay: публичные адреса хоста и адреса за NAT туда не попадают.
+  local_allow_list:
+    "{{ meshcore_awg_subnet }}": true
+    "0.0.0.0/0": false
+    "::/0": false
+  # Клиенты ходят только к хабам (пира клиент <-> клиент в underlay нет): сразу relay, без лишних попыток.
+  remote_allow_list:
+{% if mesh_is_hub %}
+    "{{ meshcore_awg_subnet }}": true
+{% else %}
+{% for ip in meshcore_hub_awg_ips %}
+    "{{ ip }}/32": true
+{% endfor %}
+{% endif %}
+    "0.0.0.0/0": false
+    "::/0": false
+{% endif %}
+
+listen:
+  host: {{ ('"' ~ mesh_awg_ip ~ '"') if awg else '"0.0.0.0"' }}
+  port: {{ meshcore_nebula_port }}
+
+punchy:
+  punch: {{ (not awg) | lower }}
+  respond: {{ (not awg) | lower }}
+  delay: 1s
+
+relay:
+  am_relay: {{ mesh_is_relay | bool | lower }}
+  use_relays: {{ (meshcore_relays | rejectattr('name', 'equalto', inventory_hostname) | list | length > 0) | lower }}
+{% set relay_ips = meshcore_relays | rejectattr('name', 'equalto', inventory_hostname) | map(attribute='overlay_ip') | list %}
+{% if relay_ips %}
+  relays:
+{% for ip in relay_ips %}
+    - "{{ ip }}"
+{% endfor %}
+{% endif %}
+
+tun:
+  dev: {{ meshcore_nebula_iface }}
+  mtu: {{ meshcore_nebula_mtu }}
+
+logging:
+  level: {{ nebula_log_level }}
+
+# Исходящее разрешено всё. Входящее: только от узлов с сертификатом группы «{{ nebula_group }}» (подписан CA этой сети).
+firewall:
+  outbound:
+    - port: any
+      proto: any
+      host: any
+  inbound:
+    - port: any
+      proto: any
+      group: {{ nebula_group }}

@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Core: правила nftables для underlay AmneziaWG
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/meshcore/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet meshcore
+
+[Install]
+WantedBy=multi-user.target

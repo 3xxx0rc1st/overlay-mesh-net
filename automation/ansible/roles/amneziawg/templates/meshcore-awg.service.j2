@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Core: underlay AmneziaWG ({{ meshcore_awg_iface }})
+After=network-online.target {{ meshcore_firewall_unit }}
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=amneziawg-go
+Environment=PATH={{ meshcore_bin_dir }}:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart={{ meshcore_bin_dir }}/awg-quick up {{ meshcore_awg_iface }}
+ExecStop={{ meshcore_bin_dir }}/awg-quick down {{ meshcore_awg_iface }}
+
+[Install]
+WantedBy=multi-user.target

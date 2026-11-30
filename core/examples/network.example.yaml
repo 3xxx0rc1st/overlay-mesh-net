@@ -1,0 +1,31 @@
+# Пример конфигурации сети. Секретов здесь быть не должно:
+# SSH-доступ описывается только путём к ключу на контроллере.
+version: 1
+name: demo-mesh
+overlay_cidr: 100.64.0.0/16
+transport: amneziawg        # Nebula поверх AmneziaWG; direct — Nebula напрямую
+nebula:
+  port: 4242
+amneziawg:
+  port: 443
+  subnet: 10.67.0.0/24
+
+hosts:
+  - name: lh1
+    address: 203.0.113.10
+    roles: [lighthouse, relay]
+    overlay_ip: 100.64.0.1
+    awg_ip: 10.67.0.1
+    ssh: {user: root, port: 22, key_file: ~/.ssh/mesh_ed25519}
+
+  - name: node1
+    address: 198.51.100.21
+    overlay_ip: 100.64.0.11
+    awg_ip: 10.67.0.11
+    ssh: {user: deploy, key_file: ~/.ssh/mesh_ed25519}   # become=true по умолчанию, раз user != root
+
+  - name: node2
+    address: node2.example.org
+    overlay_ip: 100.64.0.12
+    awg_ip: 10.67.0.12
+    ssh: {user: deploy, key_file: ~/.ssh/mesh_ed25519}
