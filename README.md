@@ -5,9 +5,18 @@
 | Каталог | Назначение | Статус |
 |---|---|---|
 | [`lab/`](lab/README.md) | исследовательская лаборатория: netns + nftables + имитация DPI, Nebula и AmneziaWG в Docker | работает, перенесена без изменений логики |
-| `core/`, `automation/ansible/` | Core: развёртывание и управление overlay-сетями на реальных хостах через Ansible | в разработке |
+| [`core/`](core/README.md), `automation/ansible/` | Core: развёртывание и управление overlay-сетями на реальных хостах через Ansible | в разработке: модели, конфигурация, хранилище и CLI готовы; Ansible-backend — следующий этап |
 
 Core не зависит ни от Docker, ни от `lab/`. Lab не зависит от Core.
+
+## Core
+
+```bash
+make core-test                                                 # unit-тесты Core
+PYTHONPATH=core python3 -m meshcore validate --file core/examples/network.example.yaml
+```
+
+Формат конфигурации, CLI и устройство: [`core/README.md`](core/README.md).
 
 ## Lab
 

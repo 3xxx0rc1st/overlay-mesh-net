@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshcore"
+version = "0.1.0"
+description = "Развёртывание и управление overlay-сетями Nebula + AmneziaWG на удалённых хостах"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6"]
+
+[project.scripts]
+meshcore = "meshcore.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["meshcore*"]

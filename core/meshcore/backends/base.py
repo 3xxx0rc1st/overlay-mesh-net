@@ -1,0 +1,102 @@
+"""Общий интерфейс взаимодействия с инфраструктурой.
+
+Ядро (модели, конфигурация, CLI) знает только этот интерфейс. Реальные хосты (Ansible) и лаборатория
+(netns в Docker) — две его реализации; логика запуска Ansible в моделях не живёт.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Protocol
+
+from meshcore.models import Network
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """Одна проверка системных требований хоста (ОС, root/sudo, python, tun, ...)."""
+
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class HostCheck:
+    host: str
+    reachable: bool  # SSH-подключение удалось
+    requirements: tuple[Requirement, ...] = ()
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.reachable and all(r.ok for r in self.requirements)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["ok"] = self.ok
+        return data
+
+
+@dataclass(frozen=True)
+class HostStatus:
+    host: str
+    # running | degraded | stopped | unreachable | unknown
+    state: str
+    services: dict[str, str] = field(default_factory=dict)  # {"nebula": "running", "amneziawg": "running"}
+    diagnostic: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class NetworkStatus:
+    network: str
+    state: str  # running | degraded | stopped | unknown
+    observed_at: str  # ISO 8601, UTC
+    hosts: tuple[HostStatus, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "network": self.network,
+            "state": self.state,
+            "observed_at": self.observed_at,
+            "hosts": [h.to_dict() for h in self.hosts],
+        }
+
+
+@dataclass(frozen=True)
+class DeployResult:
+    network: str
+    state: str  # succeeded | failed
+    hosts: tuple[HostStatus, ...] = ()
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "network": self.network,
+            "state": self.state,
+            "message": self.message,
+            "hosts": [h.to_dict() for h in self.hosts],
+        }
+
+
+class Backend(Protocol):
+    """Что ядро требует от способа управления инфраструктурой."""
+
+    def check_hosts(self, network: Network) -> list[HostCheck]:
+        """Проверить SSH-доступность и системные требования хостов. Ничего не меняет."""
+        ...
+
+    def deploy(self, network: Network, *, dry_run: bool = False) -> DeployResult:
+        """Идемпотентно привести хосты к описанной конфигурации. `dry_run` не вносит изменений."""
+        ...
+
+    def status(self, network: Network) -> NetworkStatus:
+        """Фактическое состояние сети, снятое с хостов в момент вызова."""
+        ...
+
+    def topology(self, network: Network) -> dict[str, Any]:
+        """Топология: узлы и связи в JSON-совместимом виде."""
+        ...
