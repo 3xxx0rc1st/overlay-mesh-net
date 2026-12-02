@@ -4,6 +4,8 @@
 хранит реестр сетей и хостов и отдаёт всё это внешним модулям через JSON-CLI.
 Core не зависит от Docker, от `lab/` и от конкретной реализации API.
 
+Предложение по взаимодействию Local Agent с Control API (на согласовании, код агента ещё не написан): [`docs/agent-contract.md`](docs/agent-contract.md).
+
 Состояние: готовы модели, проверка конфигурации, хранилище, интерфейс backend, CLI и `AnsibleBackend`
 (развёртывание на реальных хостах, см. [`../automation/README.md`](../automation/README.md)).
 
