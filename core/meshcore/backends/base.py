@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
 from meshcore.models import Network
 
@@ -84,6 +84,59 @@ class DeployResult:
         }
 
 
+@dataclass(frozen=True)
+class HostOperation:
+    """Итог операции `down` для одного хоста."""
+
+    host: str
+    state: str  # stopped | failed | unreachable
+    services: dict[str, str] = field(default_factory=dict)  # stopped | not_installed | failed | n/a
+    changed: bool = False
+    diagnostic: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class DownResult:
+    network: str
+    state: str  # succeeded | partial | failed
+    hosts: tuple[HostOperation, ...] = ()
+    message: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"network": self.network, "state": self.state, "message": self.message,
+                "hosts": [h.to_dict() for h in self.hosts]}
+
+
+@dataclass(frozen=True)
+class PurgeResult:
+    """Итог очистки хоста при выводе из эксплуатации. `fingerprints` — отпечатки его сертификатов для отзыва."""
+
+    host: str
+    state: str  # purged | failed | unreachable
+    changed: bool = False
+    fingerprints: tuple[str, ...] = ()
+    diagnostic: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "fingerprints": list(self.fingerprints)}
+
+
+@dataclass(frozen=True)
+class FingerprintResult:
+    """Отпечатки сертификатов, выпущенных хосту (читаются на контроллере, к хосту backend не подключается)."""
+
+    host: str
+    state: str  # read | failed
+    fingerprints: tuple[str, ...] = ()
+    diagnostic: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "fingerprints": list(self.fingerprints)}
+
+
 class Backend(Protocol):
     """Что ядро требует от способа управления инфраструктурой."""
 
@@ -101,4 +154,19 @@ class Backend(Protocol):
 
     def topology(self, network: Network) -> dict[str, Any]:
         """Топология: узлы и связи в JSON-совместимом виде."""
+        ...
+
+    def down(self, network: Network, hosts: Sequence[str] | None = None) -> DownResult:
+        """Остановить службы Core (без удаления конфигурации) на указанных хостах или на всех. Идемпотентно."""
+        ...
+
+    def purge_host(self, network: Network, host: str) -> PurgeResult:
+        """Полностью очистить хост от Core (службы, сетевые объекты, конфигурация, ключи, бинарники). Идемпотентно.
+
+        Отзыв сертификатов, правка реестра и применение на остальных хостах — дело ядра, не backend'а.
+        """
+        ...
+
+    def certificate_fingerprints(self, network: Network, host: str) -> FingerprintResult:
+        """Отпечатки всех сертификатов Nebula, выпущенных хосту. Хост может отсутствовать в `network` и быть недоступным."""
         ...

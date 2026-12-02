@@ -1,0 +1,3 @@
+---
+# Бинарники, которые Core устанавливает в meshcore_bin_dir (список должен совпадать с ролями nebula и amneziawg).
+lifecycle_binaries: [nebula, nebula-cert, amneziawg-go, awg, awg-quick]

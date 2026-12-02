@@ -105,7 +105,7 @@ class DeploymentStore:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise MeshError("deployment_in_progress", f"Для сети «{network}» уже выполняется развёртывание") from None
+                raise MeshError("deployment_in_progress", f"Для сети «{network}» уже выполняется другая операция (развёртывание или вывод хоста)") from None
             yield
         finally:
             os.close(fd)

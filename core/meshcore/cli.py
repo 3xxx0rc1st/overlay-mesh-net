@@ -20,6 +20,7 @@ from typing import Any
 from meshcore import CONTRACT_VERSION, __version__
 from meshcore.backends import BACKEND_NAMES, get_backend
 from meshcore.config import load_yaml, parse_network, validate_name
+from meshcore import decommission as lifecycle
 from meshcore.deployments import DeploymentStore, now_iso
 from meshcore.errors import MeshError
 from meshcore.models import Network
@@ -97,6 +98,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="пробный прогон без изменений на хостах")
     p.add_argument("--detach", action="store_true", help="запустить в фоне и сразу вернуть идентификатор развёртывания")
     p.add_argument("--deployment-id", help=argparse.SUPPRESS)
+
+    p = sub.add_parser("down", help="остановить службы Core без удаления конфигурации (на всех хостах или на выбранных)")
+    p.add_argument("network")
+    p.add_argument("--host", action="append", metavar="HOST", help="только этот хост (можно повторять)")
+    p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
+    for name, text in (("decommission", "полностью вывести доступный хост: очистка, отзыв сертификатов, удаление из сети"),
+                       ("revoke", "отозвать сертификаты и убрать хост из сети, не обращаясь к хосту (потерян, скомпрометирован)")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("network")
+        p.add_argument("host")
+        p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
+        p.add_argument("--detach", action="store_true", help="запустить в фоне; ход смотреть командой `operation show`")
+        p.add_argument("--operation-id", help=argparse.SUPPRESS)
+    op = sub.add_parser("operation", help="ход вывода хоста из сети (decommission, revoke)").add_subparsers(
+        dest="action", required=True, parser_class=_Parser)
+    p = op.add_parser("show", help="состояние и шаги последней операции над хостом")
+    p.add_argument("network")
+    p.add_argument("host")
 
     dep = sub.add_parser("deployment", help="записи о развёртываниях").add_subparsers(
         dest="action", required=True, parser_class=_Parser)
@@ -195,12 +214,53 @@ def _run_deploy(ds: DeploymentStore, store: StateStore, net: Network, args: argp
     return {"deployment": record}, 0 if result.state == "succeeded" else 3
 
 
+def _lifecycle(store: StateStore, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.operation_id:  # фоновый процесс
+        try:
+            return lifecycle.run_detached(store, get_backend(args.backend, store.root), args.network, args.host, args.operation_id)
+        except MeshError as exc:
+            lifecycle.record_failure(store, args.network, args.host, args.operation_id, exc)
+            raise
+    if not args.detach:
+        return lifecycle.run(store, get_backend(args.backend, store.root), args.network, args.host, args.command)
+
+    journal, noop = lifecycle.start_detached(store, args.network, args.host, args.command)
+    if noop:
+        return lifecycle.payload(journal, already_done=True), 0
+    logs = store.root / "logs"
+    logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(logs / f"{journal['id']}.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        [str(Path(__file__).resolve().parents[1])] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+    cmd = [sys.executable, "-m", "meshcore", "--state-dir", str(store.root), args.command, args.network, args.host,
+           "--backend", args.backend, "--operation-id", journal["id"]]
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=env, start_new_session=True)
+    except OSError as exc:
+        lifecycle.record_failure(store, args.network, args.host, journal["id"],
+                                 MeshError("internal_error", f"Не удалось запустить фоновый процесс: {exc.strerror}"))
+        raise MeshError("internal_error", f"Не удалось запустить фоновый процесс: {exc.strerror}") from None
+    finally:
+        os.close(fd)
+    return lifecycle.payload(journal), 0  # pid фоновый процесс запишет сам: журнал после запуска родитель не трогает
+
+
 def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "validate":
         net = parse_network(load_yaml(_read_input(args.file)))
         return {"valid": True, "network": net.to_dict()}, 0
 
     store = StateStore(args.state_dir)
+    if args.command == "down":
+        net = store.load(args.network)
+        with DeploymentStore(store.root).lock(net.name):
+            result = get_backend(args.backend, store.root).down(net, args.host)
+        return {"down": result.to_dict()}, 0 if result.state == "succeeded" else 3
+    if args.command in ("decommission", "revoke"):
+        return _lifecycle(store, args)
+    if args.command == "operation":
+        return lifecycle.show(store, args.network, args.host), 0
+
     if args.command in ("check", "status", "topology", "deploy"):
         net = store.load(args.network)
         if args.command == "deploy":

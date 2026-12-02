@@ -1,0 +1,26 @@
+---
+# Остановка служб Core на хостах без удаления конфигурации, ключей и сертификатов.
+# Результат по каждому хосту пишется в {{ meshcore_result_dir }}/<host>.json (читает Core).
+- name: Остановка служб
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: false
+  tasks:
+    - name: Остановить службы
+      ansible.builtin.include_role:
+        name: lifecycle
+        tasks_from: stop
+
+    - name: Записать результат
+      ansible.builtin.copy:
+        content: "{{ meshcore_down_result | to_nice_json }}\n"
+        dest: "{{ meshcore_result_dir }}/{{ inventory_hostname }}.json"
+        mode: "0600"
+      delegate_to: ctl
+      become: false
+      changed_when: false
+      vars:
+        meshcore_down_result:
+          host: "{{ inventory_hostname }}"
+          changed: "{{ meshcore_stop.changed }}"
+          services: "{{ meshcore_service_states | combine({} if meshcore_transport == 'amneziawg' else {'amneziawg': 'n/a'}) }}"

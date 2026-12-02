@@ -4,6 +4,8 @@
 хранит реестр сетей и хостов и отдаёт всё это внешним модулям через JSON-CLI.
 Core не зависит от Docker, от `lab/` и от конкретной реализации API.
 
+Предложение по взаимодействию Local Agent с Control API (на согласовании, код агента ещё не написан): [`docs/agent-contract.md`](docs/agent-contract.md).
+
 Состояние: готовы модели, проверка конфигурации, хранилище, интерфейс backend, CLI и `AnsibleBackend`
 (развёртывание на реальных хостах, см. [`../automation/README.md`](../automation/README.md)).
 
@@ -62,6 +64,10 @@ YAML (JSON тоже подходит). Полный пример: [`examples/net
 | `check NETWORK` | SSH-доступность и системные требования хостов; ничего не меняет |
 | `deploy NETWORK [--dry-run] [--detach]` | развернуть сеть (check → deploy → ожидание готовности); `--detach` запускает в фоне и сразу возвращает запись `pending` |
 | `status NETWORK` | фактическое состояние: `running`/`degraded`/`stopped`/`unknown` для сети и каждого хоста (службы, handshake, связность, срок сертификата) |
+| `down NETWORK [--host HOST ...]` | остановить службы Core на всех хостах или на выбранных; конфигурация, ключи и сертификаты остаются |
+| `decommission NETWORK HOST [--detach]` | полностью вывести доступный хост: очистка, отзыв сертификатов, удаление из сети, применение на остальных хостах |
+| `revoke NETWORK HOST [--detach]` | то же без обращения к хосту: для потерянного, скомпрометированного или недоступного узла |
+| `operation show NETWORK HOST` | ход и итог последней операции `decommission`/`revoke` над хостом |
 | `topology NETWORK` | узлы и связи (overlay, underlay) |
 | `deployment list NETWORK` / `deployment show NETWORK [ID]` | записи о развёртываниях; `show` без ID — последнее |
 
@@ -76,7 +82,42 @@ YAML (JSON тоже подходит). Полный пример: [`examples/net
 
 Коды ошибок: `invalid_input`, `invalid_config`, `secret_in_config`, `network_exists`, `network_not_found`,
 `host_exists`, `host_not_found`, `state_error`, `backend_unavailable`, `backend_error`, `deployment_in_progress`,
-`deployment_not_found`, `internal_error`.
+`deployment_not_found`, `host_unreachable`, `operation_not_found`, `internal_error`.
+
+### Остановка и вывод из эксплуатации
+
+**`down`** останавливает Nebula, underlay и firewall (в таком порядке) и отключает их автозапуск, чтобы хост не
+вернулся в сеть сам после перезагрузки. Конфигурация, ключи и сертификаты не трогаются; `deploy` запускает службы снова.
+Повтор безопасен: отсутствующая служба — не ошибка (`not_installed`). Ответ: `down.state` — `succeeded`, `partial` или
+`failed`, плюс состояние каждого хоста (`stopped`, `failed`, `unreachable`); код возврата `3`, если успех не полный.
+
+**`decommission`** (хост доступен) и **`revoke`** (хост недоступен или его уже нет в конфигурации) выполняют шаги по
+порядку; каждый идемпотентен, ход записан в журнале `$STATE/decommissions/<сеть>/<хост>.json` (один на хост):
+
+| шаг | decommission | revoke |
+|---|---|---|
+| 1 | `purge`: на хосте останавливаются службы, удаляются интерфейсы, таблица nftables и правило ufw, созданные Core, unit-файлы, конфигурация, ключи, сертификаты, бинарники и кэш; на контроллере читаются отпечатки сертификатов хоста | `collect`: только чтение отпечатков его сертификатов на контроллере, к хосту никто не подключается |
+| 2 | `registry`: хост убирается из конфигурации (сеть без него должна оставаться корректной: нельзя убрать единственный `lighthouse`) | то же; шаг пропускается (`skipped`), если хоста в конфигурации уже нет |
+| 3 | `revoke`: отпечатки заносятся в `keys/<сеть>/nebula/revoked.json`, файлы хоста на контроллере удаляются | то же |
+| 4 | `propagate`: `deploy` оставшихся хостов (новая топология и `pki.blocklist`) | то же |
+
+Если выводимый хост недоступен, `decommission` завершается ошибкой `host_unreachable` и ничего не меняет, а в журнале
+остаётся причина; если на хосте CA другой сети, очистка отменяется до удаления чего-либо. `revoke` хост не очищает:
+если он вернётся в строй, службы на нём продолжат работать, но остальные хосты его уже не примут.
+
+Итог — `state`: `succeeded`; `partial` (хост убран из сети и отозван, но часть оставшихся хостов не применила
+конфигурацию: blocklist дойдёт до них при следующем `deploy`, либо повторите команду); `failed` (сбой на шаге `purge`/`collect`,
+`registry` или `revoke`: повторный запуск продолжит с него). Код возврата `3` для `partial` и `failed`. Повтор после
+успеха возвращает `already_done: true`. Если хоста уже нет в конфигурации и есть журнал, команда продолжает или
+сообщает об операции, записанной в журнале (например, `decommission` после `revoke` ответит ключом `revoke`). Операции
+берут ту же блокировку сети, что и `deploy` (`deployment_in_progress`).
+
+**`--detach`** проверяет всё, что можно проверить сразу (сеть и хост существуют, сеть без хоста корректна, сеть не занята),
+создаёт журнал в состоянии `pending`, запускает фоновый процесс и возвращает ответ со статусом и `id` операции; после этого
+следить за ходом можно командой `operation show` (состояния `pending` → `in_progress` → `succeeded`/`partial`/`failed`,
+шаги, `error`). Журнал процесса, который исчез, при чтении становится `failed` с `error.code = process_lost`; повторная команда
+продолжит с места сбоя. Лог процесса: `$STATE/logs/<id>.log`. Недоступность хоста у `decommission --detach` обнаруживается
+уже в фоне и видна как `failed` с `error.code = host_unreachable`.
 
 ```bash
 meshcore validate --file core/examples/network.example.yaml
@@ -98,7 +139,9 @@ meshcore/
   deployments.py   записи о развёртываниях и блокировка «одно развёртывание на сеть»
   redact.py        маскирование секретов в логах и выводе
   errors.py        MeshError(code, message, details)
-  backends/base.py интерфейс Backend (check_hosts, deploy, status, topology) и типы результатов
+  revocation.py    список отозванных сертификатов Nebula (blocklist) на контроллере
+  decommission.py  вывод хоста: шаги, журнал, повторный запуск
+  backends/base.py интерфейс Backend (check_hosts, deploy, status, topology, down, purge_host) и типы результатов
   backends/ansible.py  AnsibleBackend: запуск ansible-playbook, разбор результатов
   cli.py           JSON-CLI
 ```

@@ -11,3 +11,8 @@ meshcore_nebula_unit: meshcore-nebula.service
 meshcore_firewall_unit: meshcore-firewall.service
 # true — показывать содержимое задач с секретами (только для отладки!)
 meshcore_debug: false
+# Пути файлов, которые Core создаёт на хосте вне каталогов служб (нужны decommission; вынесены для тестов).
+meshcore_systemd_dir: /etc/systemd/system
+meshcore_firewall_dir: /etc/meshcore
+meshcore_sysctl_file: /etc/sysctl.d/90-meshcore.conf
+meshcore_modules_file: /etc/modules-load.d/meshcore.conf
