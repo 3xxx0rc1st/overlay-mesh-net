@@ -1,0 +1,13 @@
+---
+# Чтение отпечатков сертификатов хоста на контроллере. К самому хосту плейбук НЕ подключается: нужен для `revoke`,
+# когда хост недоступен (потерян, скомпрометирован, уничтожен). Хосту не требуется присутствовать в inventory.
+# Нужно передать -e meshcore_decommission_host=<имя>. Результат: {{ meshcore_result_dir }}/fingerprints.json.
+- name: Отпечатки сертификатов хоста
+  hosts: controller
+  become: false
+  gather_facts: true
+  tasks:
+    - name: Прочитать отпечатки
+      ansible.builtin.include_role:
+        name: nebula
+        tasks_from: fingerprints

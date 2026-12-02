@@ -124,6 +124,19 @@ class PurgeResult:
         return {**asdict(self), "fingerprints": list(self.fingerprints)}
 
 
+@dataclass(frozen=True)
+class FingerprintResult:
+    """Отпечатки сертификатов, выпущенных хосту (читаются на контроллере, к хосту backend не подключается)."""
+
+    host: str
+    state: str  # read | failed
+    fingerprints: tuple[str, ...] = ()
+    diagnostic: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "fingerprints": list(self.fingerprints)}
+
+
 class Backend(Protocol):
     """Что ядро требует от способа управления инфраструктурой."""
 
@@ -152,4 +165,8 @@ class Backend(Protocol):
 
         Отзыв сертификатов, правка реестра и применение на остальных хостах — дело ядра, не backend'а.
         """
+        ...
+
+    def certificate_fingerprints(self, network: Network, host: str) -> FingerprintResult:
+        """Отпечатки всех сертификатов Nebula, выпущенных хосту. Хост может отсутствовать в `network` и быть недоступным."""
         ...

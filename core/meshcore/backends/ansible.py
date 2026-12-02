@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
-from meshcore.backends.base import (DeployResult, DownResult, HostCheck, HostOperation, HostStatus, NetworkStatus,
+from meshcore.backends.base import (DeployResult, DownResult, FingerprintResult, HostCheck, HostOperation, HostStatus, NetworkStatus,
                                     PurgeResult, Requirement)
 from meshcore.deployments import now_iso
 from meshcore.errors import MeshError
@@ -102,7 +102,8 @@ class AnsibleBackend:
         self._sleep = sleep
         self.status_attempts, self.status_delay = status_attempts, status_delay
         self.timeouts = {"check.yml": check_timeout, "status.yml": status_timeout, "deploy.yml": deploy_timeout,
-                         "down.yml": down_timeout, "decommission.yml": purge_timeout}
+                         "down.yml": down_timeout, "decommission.yml": purge_timeout,
+                         "revoke.yml": check_timeout}
 
     # ---- запуск ---------------------------------------------------------------------------
     def _binary(self) -> str:
@@ -328,6 +329,16 @@ class AnsibleBackend:
                                diagnostic="Хост очищен, но отпечатки сертификатов на контроллере не прочитаны: "
                                + (failures.get("ctl") or "нет данных"))
         return PurgeResult(host, "purged", bool(res.get("changed")), fingerprints)
+
+    def certificate_fingerprints(self, network: Network, host: str) -> FingerprintResult:
+        target = network.only([host])  # хоста в сети может уже не быть: плейбуку нужен только контроллер
+        with self._run_dir(target) as run:
+            rc, output = self._run("revoke.yml", target, run, extra={"meshcore_decommission_host": host})
+            fingerprints = self._read_fingerprints(run)
+        self._guard(rc, output, {}, "чтение отпечатков сертификатов")
+        if fingerprints is None:
+            return FingerprintResult(host, "failed", diagnostic=self._failures(output).get("ctl") or "нет данных")
+        return FingerprintResult(host, "read", fingerprints)
 
     @staticmethod
     def _read_fingerprints(run: _Run) -> tuple[str, ...] | None:

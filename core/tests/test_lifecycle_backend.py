@@ -139,6 +139,39 @@ class PurgeTests(BackendTestBase):
         self.assertEqual(ctx.exception.code, "host_not_found")
 
 
+class FingerprintsTests(BackendTestBase):
+    OK = {"fingerprints": {"host": "node2", "fingerprints": [FP2, FP1]}}
+
+    def test_reads_sorted_fingerprints_without_touching_the_host(self):
+        backend = self.backend({"revoke.yml": [(0, "", self.OK)]})
+        res = backend.certificate_fingerprints(NET, "node2")
+        self.assertEqual((res.state, res.fingerprints), ("read", (FP1, FP2)))
+        cmd = self.fake.calls[0]["cmd"]
+        self.assertIn("meshcore_decommission_host=node2", cmd)
+        self.assertEqual(self.fake.order, ["revoke.yml"])
+
+    def test_host_may_be_absent_from_the_network(self):
+        backend = self.backend({"revoke.yml": [(0, "", {"fingerprints": {"host": "ghost", "fingerprints": [FP1]}})]})
+        res = backend.certificate_fingerprints(NET, "ghost")
+        self.assertEqual((res.state, res.fingerprints), ("read", (FP1,)))
+
+    def test_failure_reports_controller_reason(self):
+        out = 'TASK [nebula : Прочитать отпечатки сертификатов] ***\nfatal: [ctl]: FAILED! => {"msg": "bad cert"}'
+        res = self.backend({"revoke.yml": [(2, out, {})]}).certificate_fingerprints(NET, "node2")
+        self.assertEqual(res.state, "failed")
+        self.assertIn("bad cert", res.diagnostic)
+
+    def test_malformed_output_is_failed(self):
+        bad = {"fingerprints": {"host": "node2", "fingerprints": ["zzz"]}}
+        res = self.backend({"revoke.yml": [(0, "", bad)]}).certificate_fingerprints(NET, "node2")
+        self.assertEqual(res.state, "failed")
+
+    def test_empty_result_is_valid(self):
+        res = self.backend({"revoke.yml": [(0, "", {"fingerprints": {"host": "node2", "fingerprints": []}})]}) \
+            .certificate_fingerprints(NET, "node2")
+        self.assertEqual((res.state, res.fingerprints), ("read", ()))
+
+
 class BlocklistInInventoryTests(BackendTestBase):
     def test_revoked_fingerprints_reach_inventory_of_every_run(self):
         add_revocations(network_secrets_dir(self.root, NET.name), "old", [FP1])

@@ -67,7 +67,7 @@ class SyntaxTests(unittest.TestCase):
             tmp = Path(t)
             for data in (BASE, direct_variant()):
                 inv = write_inventory(tmp, data)
-                for playbook in ("down.yml", "decommission.yml"):
+                for playbook in ("down.yml", "decommission.yml", "revoke.yml"):
                     proc = run_ansible(tmp, "-i", str(inv), playbook, "--syntax-check", "-e", "meshcore_decommission_host=node1")
                     self.assertEqual(proc.returncode, 0, f"{playbook}: {proc.stdout}{proc.stderr}")
 
@@ -212,6 +212,26 @@ class PurgeOnStubHostTests(unittest.TestCase):
         proc = self.play("decommission.yml")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("ufw delete", (self.tmp / "stub.log").read_text())
+
+    def test_revoke_reads_fingerprints_and_never_touches_the_host(self):
+        before = self.leftovers()
+        proc = self.play("revoke.yml")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        fp = self.result("fingerprints")
+        self.assertEqual((fp["host"], fp["fingerprints"]), ("node1", [FP1, FP2]))
+        self.assertEqual(self.leftovers(), before)
+        log = (self.tmp / "stub.log").read_text() if (self.tmp / "stub.log").exists() else ""
+        # сбор фактов о контроллере (в тесте это та же машина) вызывает `ip`, но не службы, nftables, ufw и не удаляет интерфейсы
+        self.assertEqual([ln for ln in log.splitlines() if not ln.startswith("ip ")], [])
+        self.assertNotIn("link delete", log)
+        self.assertFalse((self.tmp / "results" / "node1.json").exists())
+
+    def test_revoke_for_host_without_certificates_gives_empty_list(self):
+        for cert in (self.tmp / "keys" / "nebula" / "certs").glob("node1_*"):
+            cert.unlink()
+        proc = self.play("revoke.yml")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.result("fingerprints")["fingerprints"], [])
 
     def test_down_keeps_configuration(self):
         before = [p for p in self.leftovers()]
