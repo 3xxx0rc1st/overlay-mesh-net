@@ -1,0 +1,61 @@
+---
+# Выполняется на контроллере. Читает отпечатки всех сертификатов, которые контроллер когда-либо выпустил хосту
+# {{ meshcore_decommission_host }} (при смене IP или ключа выпускается новый файл, старый остаётся): отзываются все.
+- name: Определить архитектуру контроллера
+  ansible.builtin.set_fact:
+    meshcore_ctl_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+
+- name: Найти сертификаты хоста на контроллере
+  ansible.builtin.find:
+    paths: "{{ meshcore_secrets_dir }}/nebula/certs"
+    patterns: "{{ meshcore_decommission_host }}_*.crt"
+  register: meshcore_host_certs
+
+- name: Подготовить каталоги кэша на контроллере
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ meshcore_controller_cache_dir }}"
+    - "{{ nebula_ctl_dir }}"
+  when: meshcore_host_certs.files | length > 0
+
+- name: Проверить, есть ли nebula-cert на контроллере
+  ansible.builtin.stat:
+    path: "{{ nebula_ctl_dir }}/nebula-cert"
+  register: meshcore_ctl_nebula_cert
+
+- name: Скачать nebula-cert для контроллера (с проверкой sha256)
+  ansible.builtin.get_url:
+    url: "https://github.com/slackhq/nebula/releases/download/v{{ nebula_version }}/nebula-linux-{{ meshcore_ctl_arch }}.tar.gz"
+    dest: "{{ nebula_ctl_dir }}.tar.gz"
+    checksum: "sha256:{{ nebula_artifacts[meshcore_ctl_arch].sha256 }}"
+    mode: "0644"
+  when: meshcore_host_certs.files | length > 0 and not meshcore_ctl_nebula_cert.stat.exists
+
+- name: Распаковать nebula-cert на контроллере
+  ansible.builtin.unarchive:
+    src: "{{ nebula_ctl_dir }}.tar.gz"
+    dest: "{{ nebula_ctl_dir }}"
+    creates: "{{ nebula_ctl_dir }}/nebula-cert"
+  when: meshcore_host_certs.files | length > 0 and not meshcore_ctl_nebula_cert.stat.exists
+
+- name: Прочитать отпечатки сертификатов
+  ansible.builtin.command:
+    argv: ["{{ nebula_ctl_dir }}/nebula-cert", print, -json, -path, "{{ item.path }}"]
+  loop: "{{ meshcore_host_certs.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: meshcore_cert_prints
+  changed_when: false
+
+- name: Записать отпечатки для Core
+  ansible.builtin.copy:
+    content: "{{ {'host': meshcore_decommission_host, 'fingerprints': meshcore_fingerprints} | to_nice_json }}\n"
+    dest: "{{ meshcore_result_dir }}/fingerprints.json"
+    mode: "0600"
+  changed_when: false
+  vars:
+    # nebula-cert print -json: в 1.9.x объект, в более новых версиях возможен список
+    meshcore_fingerprints: "{{ meshcore_cert_prints.results | map(attribute='stdout') | map('from_json') | list | flatten | map(attribute='fingerprint') | sort | unique | list }}"

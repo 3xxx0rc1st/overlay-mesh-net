@@ -21,15 +21,17 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
-from meshcore.backends.base import DeployResult, HostCheck, HostStatus, NetworkStatus, Requirement
+from meshcore.backends.base import (DeployResult, DownResult, HostCheck, HostOperation, HostStatus, NetworkStatus,
+                                    PurgeResult, Requirement)
 from meshcore.deployments import now_iso
 from meshcore.errors import MeshError
 from meshcore.inventory import build_inventory
 from meshcore.keys import ensure_awg_params, network_secrets_dir
 from meshcore.models import Network, Transport
 from meshcore.redact import redact
+from meshcore.revocation import blocklist, normalize_fingerprint
 from meshcore.state import default_state_dir
 from meshcore.topology import build_topology
 
@@ -39,6 +41,7 @@ Runner = Callable[[list[str], dict[str, str], Path, float], tuple[int, str]]
 
 # fatal: [host]: UNREACHABLE! => {...}   или   fatal: [host]: FAILED! => {...}
 _FATAL = re.compile(r"fatal: \[(?P<host>[^\]]+)\]: (?P<kind>UNREACHABLE|FAILED)! => (?P<body>.*)")
+_TASK = re.compile(r"^TASK \[(?P<name>.*?)\] \**$")
 _MSG = re.compile(r'"msg":\s*"(?P<msg>(?:[^"\\]|\\.)*)"')
 _OK_RC = (0, 2, 4)  # 2 — были упавшие задачи, 4 — были недоступные хосты: результаты читаем из файлов
 
@@ -89,6 +92,8 @@ class AnsibleBackend:
         check_timeout: float = 300,
         status_timeout: float = 300,
         deploy_timeout: float = 1800,
+        down_timeout: float = 600,
+        purge_timeout: float = 900,
     ) -> None:
         self.state_root = Path(state_root) if state_root is not None else default_state_dir()
         self._ansible_dir = ansible_dir
@@ -96,7 +101,8 @@ class AnsibleBackend:
         self._runner = runner or _subprocess_runner
         self._sleep = sleep
         self.status_attempts, self.status_delay = status_attempts, status_delay
-        self.timeouts = {"check.yml": check_timeout, "status.yml": status_timeout, "deploy.yml": deploy_timeout}
+        self.timeouts = {"check.yml": check_timeout, "status.yml": status_timeout, "deploy.yml": deploy_timeout,
+                         "down.yml": down_timeout, "decommission.yml": purge_timeout}
 
     # ---- запуск ---------------------------------------------------------------------------
     def _binary(self) -> str:
@@ -122,7 +128,7 @@ class AnsibleBackend:
             secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             inventory = build_inventory(
                 network, secrets_dir=secrets_dir, controller_cache_dir=self.state_root / "cache",
-                result_dir=results, awg_params_file=awg_params)
+                result_dir=results, awg_params_file=awg_params, nebula_blocklist=blocklist(secrets_dir))
             inv_path = directory / "inventory.json"
             fd = os.open(inv_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -131,12 +137,15 @@ class AnsibleBackend:
         finally:
             shutil.rmtree(directory, ignore_errors=True)
 
-    def _run(self, playbook: str, network: Network, run: _Run, *, check_mode: bool = False) -> tuple[int, str]:
+    def _run(self, playbook: str, network: Network, run: _Run, *, check_mode: bool = False,
+             extra: dict[str, str] | None = None) -> tuple[int, str]:
         ansible_dir = self._ansible_dir or find_ansible_dir()
         cmd = [self._binary(), "-i", str(run.inventory), str(ansible_dir / playbook)]
         extra_vars = self.state_root / "ansible-vars.yml"  # артефакты и переопределения; секретов тут быть не должно
         if extra_vars.is_file():
             cmd += ["-e", f"@{extra_vars}"]
+        for key, value in (extra or {}).items():  # только несекретные, уже проверенные значения (имена хостов)
+            cmd += ["-e", f"{key}={value}"]
         if check_mode:
             cmd.append("--check")
         env = dict(os.environ)
@@ -175,6 +184,26 @@ class AnsibleBackend:
                 default = "хост недоступен" if m.group("kind") == "UNREACHABLE" else "задача завершилась ошибкой"
                 reasons[m.group("host")] = (msg.group("msg") if msg else default).replace("\\n", " ")[:300]
         return reasons
+
+    @staticmethod
+    def _failures(output: str) -> dict[str, str]:
+        """Причина сбоя по хостам: «задача: сообщение» (недоступность помечается отдельно префиксом)."""
+        failures: dict[str, str] = {}
+        task = ""
+        for line in output.splitlines():
+            t = _TASK.match(line.strip())
+            if t:
+                task = t.group("name")
+                continue
+            m = _FATAL.search(line)
+            if m:
+                msg = _MSG.search(m.group("body"))
+                text = (msg.group("msg") if msg else "").replace("\\n", " ")[:300]
+                if m.group("kind") == "UNREACHABLE":
+                    failures[m.group("host")] = "UNREACHABLE: " + (text or "хост недоступен")
+                else:
+                    failures[m.group("host")] = f"{task}: {text}" if task else (text or "задача завершилась ошибкой")
+        return failures
 
     def _guard(self, rc: int, output: str, results: dict[str, Any], what: str) -> None:
         if rc not in _OK_RC and not results:
@@ -247,6 +276,66 @@ class AnsibleBackend:
 
     def topology(self, network: Network) -> dict[str, Any]:
         return build_topology(network)
+
+    # ---- управление жизненным циклом -------------------------------------------------------
+    def down(self, network: Network, hosts: Sequence[str] | None = None) -> DownResult:
+        names = [h.name for h in network.hosts] if hosts is None else list(dict.fromkeys(hosts))
+        unknown = [n for n in names if network.host(n) is None]
+        if unknown:
+            raise MeshError("host_not_found", "Хосты не найдены в сети: " + ", ".join(unknown))
+        target = network.only(names)
+        with self._run_dir(target) as run:
+            rc, output = self._run("down.yml", target, run)
+            results = self._read_results(run, target)
+        self._guard(rc, output, results, "остановка служб")
+        failures = self._failures(output)
+        outcomes = tuple(self._down_outcome(n, results.get(n), failures.get(n)) for n in names)
+        stopped = sum(1 for o in outcomes if o.state == "stopped")
+        state = "succeeded" if stopped == len(outcomes) else ("failed" if stopped == 0 else "partial")
+        message = {"succeeded": "Службы остановлены (конфигурация и сертификаты сохранены; `deploy` запустит их снова)",
+                   "partial": "Службы остановлены не на всех хостах", "failed": "Службы не остановлены"}[state]
+        return DownResult(network.name, state, outcomes, message)
+
+    @staticmethod
+    def _down_outcome(name: str, res: dict[str, Any] | None, failure: str | None) -> HostOperation:
+        if res is None:
+            unreachable = bool(failure and failure.startswith("UNREACHABLE"))
+            return HostOperation(name, "unreachable" if unreachable else "failed",
+                                 diagnostic=(failure or "нет данных от хоста").removeprefix("UNREACHABLE: "))
+        services = {k: str(v) for k, v in (res.get("services") or {}).items()}
+        bad = [k for k, v in services.items() if v == "failed"]
+        return HostOperation(name, "failed" if bad else "stopped", services, bool(res.get("changed")),
+                             ("не удалось остановить: " + ", ".join(bad)) if bad else None)
+
+    def purge_host(self, network: Network, host: str) -> PurgeResult:
+        if network.host(host) is None:
+            raise MeshError("host_not_found", f"Хост «{host}» не найден в сети")
+        target = network.only([host])
+        with self._run_dir(target) as run:
+            rc, output = self._run("decommission.yml", target, run, extra={"meshcore_decommission_host": host})
+            results = self._read_results(run, target)
+            fingerprints = self._read_fingerprints(run)
+        self._guard(rc, output, results, "вывод хоста из эксплуатации")
+        failures = self._failures(output)
+        res = results.get(host)
+        if res is None or res.get("state") != "purged":
+            reason = failures.get(host) or "нет данных от хоста"
+            unreachable = reason.startswith("UNREACHABLE")
+            return PurgeResult(host, "unreachable" if unreachable else "failed",
+                               diagnostic=reason.removeprefix("UNREACHABLE: "))
+        if fingerprints is None:  # хост очищен, но отпечатки прочитать не удалось: повторный запуск доделает
+            return PurgeResult(host, "failed", bool(res.get("changed")),
+                               diagnostic="Хост очищен, но отпечатки сертификатов на контроллере не прочитаны: "
+                               + (failures.get("ctl") or "нет данных"))
+        return PurgeResult(host, "purged", bool(res.get("changed")), fingerprints)
+
+    @staticmethod
+    def _read_fingerprints(run: _Run) -> tuple[str, ...] | None:
+        try:
+            data = json.loads((run.results / "fingerprints.json").read_text(encoding="utf-8"))
+            return tuple(sorted({normalize_fingerprint(fp) for fp in data["fingerprints"]}))
+        except (OSError, ValueError, KeyError, TypeError, MeshError):
+            return None
 
     # ---- разбор состояния -----------------------------------------------------------------
     @staticmethod

@@ -1,0 +1,38 @@
+---
+# Полный вывод ОДНОГО хоста из эксплуатации (Core запускает плейбук с inventory из единственного хоста):
+# остановка служб, удаление сетевых объектов, конфигурации, ключей, сертификатов и бинарников на хосте,
+# затем чтение отпечатков его сертификатов на контроллере (для отзыва). Хосту нужно передать
+# -e meshcore_decommission_host=<имя>. Отзыв, удаление из реестра и применение на остальных хостах делает Core.
+# Результат: {{ meshcore_result_dir }}/<host>.json и fingerprints.json.
+- name: Очистка хоста
+  hosts: mesh
+  become: "{{ mesh_become }}"
+  gather_facts: false
+  tasks:
+    - name: Очистить хост
+      ansible.builtin.include_role:
+        name: lifecycle
+        tasks_from: purge
+
+    - name: Записать результат
+      ansible.builtin.copy:
+        content: "{{ {'host': inventory_hostname, 'state': 'purged', 'changed': meshcore_changed} | to_nice_json }}\n"
+        dest: "{{ meshcore_result_dir }}/{{ inventory_hostname }}.json"
+        mode: "0600"
+      delegate_to: ctl
+      become: false
+      changed_when: false
+      vars:
+        meshcore_changed: >-
+          {{ (meshcore_stop.changed | default(false)) or meshcore_unit_files.changed or meshcore_config_files.changed or meshcore_binaries.changed
+             or (meshcore_leftovers.results | selectattr('rc', 'equalto', 0) | list | length > 0) }}
+
+- name: Отпечатки сертификатов хоста
+  hosts: controller
+  become: false
+  gather_facts: true
+  tasks:
+    - name: Прочитать отпечатки
+      ansible.builtin.include_role:
+        name: nebula
+        tasks_from: fingerprints

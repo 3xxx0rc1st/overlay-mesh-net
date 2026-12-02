@@ -10,7 +10,7 @@ class MeshError(Exception):
 
     Коды: invalid_input, invalid_config, secret_in_config, network_exists, network_not_found,
     host_exists, host_not_found, state_error, backend_unavailable, backend_error,
-    deployment_in_progress, deployment_not_found.
+    deployment_in_progress, deployment_not_found, host_unreachable.
     """
 
     def __init__(

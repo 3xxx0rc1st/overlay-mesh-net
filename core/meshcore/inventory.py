@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from meshcore.models import Host, Network, Role, Transport
 
@@ -26,6 +26,7 @@ def is_hub(host: Host) -> bool:
 
 def build_inventory(
     network: Network, *, secrets_dir: Path, controller_cache_dir: Path, result_dir: Path, awg_params_file: Path,
+    nebula_blocklist: Sequence[str] = (),
 ) -> dict[str, Any]:
     awg = network.transport is Transport.AMNEZIAWG
     prefix = ipaddress.ip_network(network.overlay_cidr).prefixlen
@@ -75,6 +76,7 @@ def build_inventory(
         "meshcore_controller_cache_dir": str(controller_cache_dir),
         "meshcore_result_dir": str(result_dir),
         "meshcore_awg_params_file": str(awg_params_file),
+        "meshcore_nebula_blocklist": list(nebula_blocklist),
     }
     return {
         "all": {

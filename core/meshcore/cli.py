@@ -20,6 +20,7 @@ from typing import Any
 from meshcore import CONTRACT_VERSION, __version__
 from meshcore.backends import BACKEND_NAMES, get_backend
 from meshcore.config import load_yaml, parse_network, validate_name
+from meshcore.decommission import decommission
 from meshcore.deployments import DeploymentStore, now_iso
 from meshcore.errors import MeshError
 from meshcore.models import Network
@@ -97,6 +98,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="пробный прогон без изменений на хостах")
     p.add_argument("--detach", action="store_true", help="запустить в фоне и сразу вернуть идентификатор развёртывания")
     p.add_argument("--deployment-id", help=argparse.SUPPRESS)
+
+    p = sub.add_parser("down", help="остановить службы Core без удаления конфигурации (на всех хостах или на выбранных)")
+    p.add_argument("network")
+    p.add_argument("--host", action="append", metavar="HOST", help="только этот хост (можно повторять)")
+    p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
+    p = sub.add_parser("decommission", help="полностью вывести хост из эксплуатации (очистка, отзыв сертификатов, удаление из сети)")
+    p.add_argument("network")
+    p.add_argument("host")
+    p.add_argument("--backend", choices=BACKEND_NAMES, default="ansible")
 
     dep = sub.add_parser("deployment", help="записи о развёртываниях").add_subparsers(
         dest="action", required=True, parser_class=_Parser)
@@ -201,6 +211,14 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         return {"valid": True, "network": net.to_dict()}, 0
 
     store = StateStore(args.state_dir)
+    if args.command == "down":
+        net = store.load(args.network)
+        with DeploymentStore(store.root).lock(net.name):
+            result = get_backend(args.backend, store.root).down(net, args.host)
+        return {"down": result.to_dict()}, 0 if result.state == "succeeded" else 3
+    if args.command == "decommission":
+        return decommission(store, get_backend(args.backend, store.root), args.network, args.host)
+
     if args.command in ("check", "status", "topology", "deploy"):
         net = store.load(args.network)
         if args.command == "deploy":

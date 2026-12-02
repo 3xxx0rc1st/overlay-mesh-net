@@ -1,0 +1,29 @@
+---
+# Остановка служб Core: сначала Nebula, затем underlay, затем firewall (обратно порядку запуска).
+# Службы ещё и отключаются, чтобы хост не вернулся в сеть сам после перезагрузки; `deploy` включает их снова.
+# Отсутствующая служба не ошибка: повторный запуск и хосты без underlay (transport: direct) проходят без сбоев.
+- name: Остановить и отключить службы Core
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - "{{ meshcore_nebula_unit }}"
+    - "{{ meshcore_awg_unit }}"
+    - "{{ meshcore_firewall_unit }}"
+  register: meshcore_stop
+  failed_when:
+    - meshcore_stop.failed | default(false)
+    - "'Could not find' not in (meshcore_stop.msg | default(''))"
+  ignore_errors: true  # noqa: ignore-errors  # результат по каждой службе пишется в отчёт, а не обрывает прогон
+
+- name: Свести состояние служб
+  ansible.builtin.set_fact:
+    meshcore_service_states: >-
+      {%- set names = ['nebula', 'amneziawg', 'firewall'] -%}
+      {%- set ns = namespace(out={}) -%}
+      {%- for r in meshcore_stop.results -%}
+      {%- set state = 'failed' if r.failed else ('not_installed' if 'Could not find' in (r.msg | default('')) else 'stopped') -%}
+      {%- set _ = ns.out.update({names[loop.index0]: state}) -%}
+      {%- endfor -%}
+      {{ ns.out }}

@@ -62,6 +62,8 @@ YAML (JSON тоже подходит). Полный пример: [`examples/net
 | `check NETWORK` | SSH-доступность и системные требования хостов; ничего не меняет |
 | `deploy NETWORK [--dry-run] [--detach]` | развернуть сеть (check → deploy → ожидание готовности); `--detach` запускает в фоне и сразу возвращает запись `pending` |
 | `status NETWORK` | фактическое состояние: `running`/`degraded`/`stopped`/`unknown` для сети и каждого хоста (службы, handshake, связность, срок сертификата) |
+| `down NETWORK [--host HOST ...]` | остановить службы Core на всех хостах или на выбранных; конфигурация, ключи и сертификаты остаются |
+| `decommission NETWORK HOST` | полностью вывести хост: очистка, отзыв сертификатов, удаление из сети, применение на остальных хостах |
 | `topology NETWORK` | узлы и связи (overlay, underlay) |
 | `deployment list NETWORK` / `deployment show NETWORK [ID]` | записи о развёртываниях; `show` без ID — последнее |
 
@@ -76,7 +78,31 @@ YAML (JSON тоже подходит). Полный пример: [`examples/net
 
 Коды ошибок: `invalid_input`, `invalid_config`, `secret_in_config`, `network_exists`, `network_not_found`,
 `host_exists`, `host_not_found`, `state_error`, `backend_unavailable`, `backend_error`, `deployment_in_progress`,
-`deployment_not_found`, `internal_error`.
+`deployment_not_found`, `host_unreachable`, `internal_error`.
+
+### Остановка и вывод из эксплуатации
+
+**`down`** останавливает Nebula, underlay и firewall (в таком порядке) и отключает их автозапуск, чтобы хост не
+вернулся в сеть сам после перезагрузки. Конфигурация, ключи и сертификаты не трогаются; `deploy` запускает службы снова.
+Повтор безопасен: отсутствующая служба — не ошибка (`not_installed`). Ответ: `down.state` — `succeeded`, `partial` или
+`failed`, плюс состояние каждого хоста (`stopped`, `failed`, `unreachable`); код возврата `3`, если успех не полный.
+
+**`decommission`** выполняет шаги по порядку, каждый идемпотентен, ход записан в журнале
+`$STATE/decommissions/<сеть>/<хост>.json`:
+
+1. `purge` — на хосте останавливаются службы, удаляются интерфейсы, таблица nftables и правило ufw, созданные Core,
+   unit-файлы, конфигурация, ключи, сертификаты, бинарники и кэш; на контроллере читаются отпечатки всех сертификатов хоста.
+   **Если хост недоступен, команда завершается ошибкой `host_unreachable` и ничего не меняет.** Если на хосте CA другой
+   сети, очистка отменяется до удаления чего-либо;
+2. `registry` — хост убирается из конфигурации (сеть без него должна оставаться корректной, например нельзя убрать единственный `lighthouse`);
+3. `revoke` — отпечатки заносятся в `keys/<сеть>/nebula/revoked.json`, файлы хоста на контроллере удаляются;
+4. `propagate` — `deploy` оставшихся хостов: новая топология и `pki.blocklist` с отозванными сертификатами.
+
+Итог — `decommission.state`: `succeeded`; `partial` (хост выведен и отозван, но часть оставшихся хостов не применила
+конфигурацию: blocklist дойдёт до них при следующем `deploy`, либо повторите команду); `failed` (сбой на шаге `purge`,
+`registry` или `revoke`: повторный запуск продолжит с него). Код возврата `3` для `partial` и `failed`. Повтор после
+успеха возвращает `already_decommissioned: true`. Операция берёт ту же блокировку сети, что и `deploy`
+(`deployment_in_progress`).
 
 ```bash
 meshcore validate --file core/examples/network.example.yaml
@@ -98,7 +124,9 @@ meshcore/
   deployments.py   записи о развёртываниях и блокировка «одно развёртывание на сеть»
   redact.py        маскирование секретов в логах и выводе
   errors.py        MeshError(code, message, details)
-  backends/base.py интерфейс Backend (check_hosts, deploy, status, topology) и типы результатов
+  revocation.py    список отозванных сертификатов Nebula (blocklist) на контроллере
+  decommission.py  вывод хоста: шаги, журнал, повторный запуск
+  backends/base.py интерфейс Backend (check_hosts, deploy, status, topology, down, purge_host) и типы результатов
   backends/ansible.py  AnsibleBackend: запуск ansible-playbook, разбор результатов
   cli.py           JSON-CLI
 ```

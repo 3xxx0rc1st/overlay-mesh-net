@@ -1,0 +1,102 @@
+---
+# Полная очистка хоста от всего, что создал Core. Каждый шаг идемпотентен: на чистом хосте ничего не меняется.
+# Пакеты apt (nftables, iproute2 и др.) не удаляются: ими могут пользоваться другие службы хоста.
+# Значение net.ipv4.ip_forward в работающем ядре не откатывается: прежнее значение неизвестно (файл sysctl удаляется,
+# после перезагрузки действует системное значение).
+- name: Прочитать CA сети на хосте
+  ansible.builtin.slurp:
+    src: "{{ meshcore_nebula_dir }}/ca.crt"
+  register: meshcore_host_ca
+  failed_when: false
+
+- name: Прочитать CA сети на контроллере
+  ansible.builtin.set_fact:
+    meshcore_ctl_ca: "{{ lookup('ansible.builtin.file', meshcore_secrets_dir ~ '/nebula/ca.crt', errors='ignore') | default('', true) }}"
+
+- name: Убедиться, что на хосте развёрнута именно эта сеть
+  ansible.builtin.assert:
+    that: (meshcore_host_ca.content | b64decode | trim) == (meshcore_ctl_ca | trim)
+    fail_msg: >-
+      CA Nebula на хосте не совпадает с CA сети «{{ meshcore_network }}»: на хосте другая сеть или он переустановлен.
+      Ничего не удалено.
+    quiet: true
+  when:
+    - meshcore_host_ca.content is defined
+    - meshcore_ctl_ca | trim | length > 0
+
+- name: Остановить службы Core
+  ansible.builtin.include_tasks: stop.yml
+
+- name: Проверить, какие сетевые объекты Core остались
+  ansible.builtin.command: "{{ item.cmd }}"
+  loop:
+    - {key: awg_link, cmd: "ip -o link show {{ meshcore_awg_iface }}"}
+    - {key: nebula_link, cmd: "ip -o link show {{ meshcore_nebula_iface }}"}
+    - {key: nft_table, cmd: "nft list table inet meshcore"}
+  loop_control:
+    label: "{{ item.key }}"
+  register: meshcore_leftovers
+  changed_when: false
+  failed_when: false
+
+- name: Удалить оставшиеся интерфейсы Core
+  ansible.builtin.command: "ip link delete {{ item.item.key | regex_replace('_link$', '') | replace('awg', meshcore_awg_iface) | replace('nebula', meshcore_nebula_iface) }}"
+  loop: "{{ meshcore_leftovers.results[0:2] }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  changed_when: true
+  when: item.rc == 0
+
+- name: Удалить таблицу nftables Core
+  ansible.builtin.command: nft delete table inet meshcore
+  changed_when: true
+  when: meshcore_leftovers.results[2].rc == 0
+
+- name: Узнать состояние ufw
+  ansible.builtin.command: ufw status
+  register: meshcore_ufw
+  changed_when: false
+  failed_when: false
+
+- name: Закрыть UDP-порт, который Core открыл в ufw
+  ansible.builtin.command: "ufw delete allow {{ meshcore_public_port }}/udp"
+  changed_when: true
+  when:
+    - mesh_is_hub | bool
+    - meshcore_ufw.rc == 0
+    - meshcore_ufw.stdout_lines | select('search', meshcore_public_port ~ '/udp .*meshcore') | list | length > 0
+  vars:
+    meshcore_public_port: "{{ meshcore_awg_port if meshcore_transport == 'amneziawg' else meshcore_nebula_port }}"
+
+- name: Удалить unit-файлы Core
+  ansible.builtin.file:
+    path: "{{ meshcore_systemd_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - "{{ meshcore_nebula_unit }}"
+    - "{{ meshcore_awg_unit }}"
+    - "{{ meshcore_firewall_unit }}"
+  register: meshcore_unit_files
+
+- name: Перечитать конфигурацию systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Удалить конфигурацию, ключи и сертификаты хоста
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ meshcore_nebula_dir }}"
+    - "{{ meshcore_awg_dir }}"
+    - "{{ meshcore_firewall_dir }}"
+    - "{{ meshcore_sysctl_file }}"
+    - "{{ meshcore_modules_file }}"
+  register: meshcore_config_files
+
+- name: Удалить бинарники и кэш загрузок Core
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ [meshcore_cache_dir] + (lifecycle_binaries | map('regex_replace', '^(.*)$', meshcore_bin_dir ~ '/\\1') | list) }}"
+  register: meshcore_binaries

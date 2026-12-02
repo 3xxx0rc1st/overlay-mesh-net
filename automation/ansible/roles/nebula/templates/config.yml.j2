@@ -4,6 +4,13 @@ pki:
   ca: {{ meshcore_nebula_dir }}/ca.crt
   cert: {{ meshcore_nebula_dir }}/host.crt
   key: {{ meshcore_nebula_dir }}/host.key
+{% if meshcore_nebula_blocklist | default([]) | length > 0 %}
+  # Отозванные сертификаты (decommission): общий список сети, хранится на контроллере.
+  blocklist:
+{% for fp in meshcore_nebula_blocklist %}
+    - "{{ fp }}"
+{% endfor %}
+{% endif %}
 
 {% if not mesh_is_lighthouse %}
 static_host_map:

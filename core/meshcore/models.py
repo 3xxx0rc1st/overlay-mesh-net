@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any
+from typing import Any, Iterable
 
 SCHEMA_VERSION = 1
 
@@ -78,6 +78,11 @@ class Network:
 
     def host(self, name: str) -> Host | None:
         return next((h for h in self.hosts if h.name == name), None)
+
+    def only(self, names: "Iterable[str]") -> "Network":
+        """Та же сеть, но только с указанными хостами. Для операций над частью хостов (не для сохранения: не проверяется)."""
+        wanted = set(names)
+        return replace(self, hosts=tuple(h for h in self.hosts if h.name in wanted))
 
     def with_role(self, role: Role) -> tuple[Host, ...]:
         return tuple(h for h in self.hosts if h.has_role(role))
